@@ -4,6 +4,7 @@ import os
 from flask import Flask, render_template, jsonify
 from dotenv import load_dotenv
 from db import db
+from api.index import api
 
 # Load environment variables
 base_dir = os.path.dirname(os.path.abspath(__file__))
@@ -37,6 +38,7 @@ def create_app():
 
     # Initialize database
     db.init_app(app)
+    app.register_blueprint(api)
     with app.app_context():
         db.create_all()
 
