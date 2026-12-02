@@ -1,1 +1,138 @@
 
+/* Reset default browser spacing */
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+}
+
+/* Main page styling */
+body {
+    font-family: Arial, sans-serif;
+    background-color: #f2f5fa;
+    color: #333;
+}
+
+/* Main container */
+.container {
+    width: 100%;
+    min-height: 100vh;
+    padding: 30px 15px;
+}
+
+/* University heading */
+header {
+    text-align: center;
+    margin-bottom: 30px;
+}
+
+header h1 {
+    color: #173b70;
+    margin-bottom: 10px;
+}
+
+header p {
+    color: #666;
+}
+
+/* Chat container */
+.chat-container {
+    max-width: 650px;
+    margin: auto;
+    background-color: white;
+    border-radius: 12px;
+    box-shadow: 0 4px 15px rgba(0, 0, 0, 0.1);
+    overflow: hidden;
+}
+
+/* Chat header */
+.chat-header {
+    background-color: #173b70;
+    color: white;
+    padding: 20px;
+    text-align: center;
+}
+
+.chat-header p {
+    margin-top: 8px;
+}
+
+/* Chat messages area */
+.chat-box {
+    height: 400px;
+    padding: 20px;
+    overflow-y: auto;
+    background-color: #fafbfe;
+}
+
+/* Bot message */
+.bot-message {
+    background-color: #e4edfa;
+    padding: 12px 15px;
+    border-radius: 10px;
+    max-width: 80%;
+    margin-bottom: 15px;
+    line-height: 1.5;
+}
+
+/* User message */
+.user-message {
+    background-color: #173b70;
+    color: white;
+    padding: 12px 15px;
+    border-radius: 10px;
+    max-width: 80%;
+    margin: 0 0 15px auto;
+    line-height: 1.5;
+}
+
+/* Input section */
+.chat-input {
+    display: flex;
+    gap: 10px;
+    padding: 15px;
+    border-top: 1px solid #ddd;
+}
+
+/* Text input */
+.chat-input input {
+    flex: 1;
+    padding: 12px;
+    border: 1px solid #ccc;
+    border-radius: 8px;
+    outline: none;
+}
+
+/* Send button */
+.chat-input button {
+    background-color: #173b70;
+    color: white;
+    border: none;
+    padding: 12px 20px;
+    border-radius: 8px;
+    cursor: pointer;
+}
+
+/* Button hover effect */
+.chat-input button:hover {
+    background-color: #24569b;
+}
+
+/* Footer */
+footer {
+    text-align: center;
+    margin-top: 25px;
+    color: #777;
+    font-size: 14px;
+}
+
+/* Responsive design for mobile */
+@media (max-width: 600px) {
+    .chat-box {
+        height: 350px;
+    }
+
+    header h1 {
+        font-size: 22px;
+    }
+}

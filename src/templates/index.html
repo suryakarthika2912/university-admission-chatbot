@@ -1,1 +1,74 @@
 
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <!-- Define character encoding -->
+    <meta charset="UTF-8">
+
+    <!-- Make website responsive -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+    <!-- Website title -->
+    <title>KGiSL Admission Chatbot</title>
+
+    <!-- Connect external CSS file -->
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+
+<body>
+
+    <!-- Main website container -->
+    <div class="container">
+
+        <!-- Website heading -->
+        <header>
+            <h1>KGiSL Institute of Technology</h1>
+            <p>AI-Powered University Admission Assistant</p>
+        </header>
+
+        <!-- Chatbot section -->
+        <main class="chat-container">
+
+            <div class="chat-header">
+                <h2>Admission Assistant</h2>
+                <p>Ask me anything about admissions!</p>
+            </div>
+
+            <!-- Chat messages -->
+            <div id="chat-box" class="chat-box">
+
+                <div class="bot-message">
+                    Hello! Welcome to KGiSL Institute of Technology.
+                    How can I help you with admissions today?
+                </div>
+
+            </div>
+
+            <!-- User input section -->
+            <div class="chat-input">
+
+                <input
+                    type="text"
+                    id="user-input"
+                    placeholder="Type your question here..."
+                >
+
+                <button id="send-btn">Send</button>
+
+            </div>
+
+        </main>
+
+        <!-- Footer -->
+        <footer>
+            <p>© 2026 KGiSL Institute of Technology | Admission Assistant</p>
+        </footer>
+
+    </div>
+
+    <!-- Connect JavaScript file -->
+    <script src="{{ url_for('static', filename='script.js') }}"></script>
+
+</body>
+</html>
