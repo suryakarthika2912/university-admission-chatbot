@@ -24,7 +24,8 @@ def get_courses():
             "course_id": course.course_id,
             "course_name": course.course_name,
             "duration": course.duration,
-            "description": course.description
+            "description": course.description,
+            "program_level": course.program_level
         })
 
     # Return course details as JSON
@@ -35,7 +36,6 @@ def get_courses():
 # POST API: Receive chatbot messages
 # ---------------------------------
 @api.route("/chat", methods=["POST"])
-
 def chat():
 
     # Get JSON data sent by the frontend
@@ -53,36 +53,124 @@ def chat():
     # Convert the question into lowercase
     user_question = message.lower()
 
-    # Check whether the question is about courses
-    if any(word in user_question for word in ["course", "courses", "program", "programs"]):
+    # Normalize punctuation for programme-level detection
+    normalized_question = (
+        user_question
+        .replace(".", " ")
+        .replace("-", " ")
+    )
 
-        # Retrieve all courses from PostgreSQL
-        courses = Course.query.all()
+    # Split the question into individual words
+    question_words = normalized_question.split()
 
-        # Check whether courses exist in the database
-        if courses:
+    # Initialize programme level
+    program_level = None
 
-            # Prepare a course information response
-            course_details = []
+    # Identify UG programmes
+    if (
+        "ug" in question_words
+        or "undergraduate" in question_words
+    ):
+        program_level = "UG"
 
-            # Extract details of each course
-            for course in courses:
-                course_details.append(
-                    f"{course.course_name} - Duration: {course.duration}"
-                )
+    # Identify PG programmes
+    elif (
+        "pg" in question_words
+        or "postgraduate" in question_words
+    ):
+        program_level = "PG"
 
-            # Create the chatbot response
-            response = "Here are the courses stored in our database:\n" + "\n".join(course_details)
+    # Identify Ph.D. programmes
+    elif (
+        "phd" in question_words
+        or "doctoral" in question_words
+        or "ph d" in normalized_question
+    ):
+        program_level = "Ph.D."
+
+    # Check whether the question is about courses or programmes
+    is_course_question = any(
+        word in user_question
+        for word in [
+            "course",
+            "courses",
+            "program",
+            "programs",
+            "programme",
+            "programmes",
+            "degree",
+            "degrees"
+        ]
+    )
+
+    # Check whether programme information is requested
+    if is_course_question or program_level:
+
+        # Filter programmes based on the requested level
+        if program_level:
+
+            # Retrieve matching programmes from PostgreSQL
+            courses = Course.query.filter_by(
+                program_level=program_level
+            ).all()
 
         else:
-            # Response when no courses are available
-            response = "Sorry, no course information is currently available."
+
+            # Retrieve all programmes from PostgreSQL
+            courses = Course.query.all()
+
+        # Check whether programmes exist
+        if courses:
+
+            # Prepare programme details
+            course_details = []
+
+            # Extract details of each programme
+            for course in courses:
+
+                # Add course name, duration and programme level
+                course_details.append(
+                    f"{course.course_name} - "
+                    f"Duration: {course.duration} - "
+                    f"Level: {course.program_level or 'Not specified'}"
+                )
+
+            # Create response for filtered programmes
+            if program_level:
+
+                response = (
+                    f"Here are the {program_level} programmes "
+                    "available in our database:\n"
+                    + "\n".join(course_details)
+                )
+
+            else:
+
+                # Create response for all programmes
+                response = (
+                    "Here are the programmes stored in our database:\n"
+                    + "\n".join(course_details)
+                )
+
+        else:
+
+            # Response when no matching programmes are found
+            if program_level:
+                response = (
+                    f"Sorry, no {program_level} programme information "
+                    "is currently available."
+                )
+            else:
+                response = (
+                    "Sorry, no programme information is currently available."
+                )
 
     else:
-        # Default response for other questions
+
+        # Default response for unsupported questions
         response = (
-            "Thank you for your question! "
-            "Please ask me about available courses."
+            "I can help you with KGiSL programmes. "
+            "Ask me about UG, PG or Ph.D. programmes."
         )
 
     # Return the chatbot response as JSON
@@ -90,6 +178,3 @@ def chat():
         "user_message": message,
         "bot_response": response
     }), 200
-
-
-   
