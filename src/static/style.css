@@ -73,6 +73,9 @@ header p {
     max-width: 80%;
     margin-bottom: 15px;
     line-height: 1.5;
+
+    /* Preserve line breaks in chatbot responses */
+    white-space: pre-line;
 }
 
 /* User message */
