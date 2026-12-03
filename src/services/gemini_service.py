@@ -1,0 +1,170 @@
+import os
+import threading
+
+from google import genai
+from google.genai import errors as genai_errors
+
+try:
+    import httpx2
+    _NETWORK_ERRORS = (ConnectionError, TimeoutError, OSError, httpx2.HTTPError)
+except ImportError:
+    _NETWORK_ERRORS = (ConnectionError, TimeoutError, OSError)
+
+DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+
+_client_lock = threading.Lock()
+_cached_client = None
+_cached_api_key = None
+
+
+class GeminiConfigError(Exception):
+    """Raised when Gemini configuration (such as GEMINI_API_KEY) is missing or invalid."""
+
+
+def get_gemini_api_key():
+    """
+    Read GEMINI_API_KEY from environment variables without exposing its value.
+    """
+    return (os.getenv("GEMINI_API_KEY") or "").strip()
+
+
+def is_gemini_configured():
+    """
+    Return True if a non-empty GEMINI_API_KEY is present in the environment.
+    """
+    return bool(get_gemini_api_key())
+
+
+def get_gemini_model():
+    """
+    Read GEMINI_MODEL from environment variables, defaulting to gemini-3.8-flash.
+    """
+    return (os.getenv("GEMINI_MODEL") or "").strip() or DEFAULT_GEMINI_MODEL
+
+
+def get_gemini_client():
+    """
+    Return a safely initialized and cached google.genai.Client instance.
+    Re-initializes only if no client exists yet or the configured key changed.
+    """
+    global _cached_client, _cached_api_key
+
+    api_key = get_gemini_api_key()
+    if not api_key:
+        raise GeminiConfigError(
+            "GEMINI_API_KEY is not configured. Please set it in src/.env.local or your environment."
+        )
+
+    with _client_lock:
+        if _cached_client is None or _cached_api_key != api_key:
+            _cached_client = genai.Client(api_key=api_key)
+            _cached_api_key = api_key
+        return _cached_client
+
+
+def reset_gemini_client():
+    """
+    Clear the cached Gemini client (useful for tests).
+    """
+    global _cached_client, _cached_api_key
+    with _client_lock:
+        _cached_client = None
+        _cached_api_key = None
+
+
+def _classify_api_error(exc):
+    """
+    Map Google GenAI APIError status codes to clear, non-sensitive user/caller messages.
+    """
+    status_code = getattr(exc, "code", None)
+
+    if status_code in (401, 403):
+        return "Gemini authentication failed. Please verify your GEMINI_API_KEY and API permissions."
+    if status_code == 429:
+        return "Gemini rate limit or quota exceeded. Please wait and try again shortly."
+    if status_code == 404:
+        return "The configured Gemini model was not found or is unavailable."
+    if status_code == 400:
+        return "The Gemini API rejected the request due to invalid input or configuration."
+    if isinstance(status_code, int) and status_code >= 500:
+        return "The Gemini service is temporarily unavailable. Please try again later."
+    return "Gemini API request failed. Please check your configuration and try again."
+
+
+def generate_response(prompt, model=None, system_instruction=None):
+    """
+    Generate a text response from Gemini for the given prompt.
+
+    Returns a dictionary:
+        {
+            "success": bool,
+            "text": str | None,
+            "model": str,
+            "error": str | None,
+        }
+    """
+    selected_model = (model or "").strip() or get_gemini_model()
+
+    if not isinstance(prompt, str) or not prompt.strip():
+        return {
+            "success": False,
+            "text": None,
+            "model": selected_model,
+            "error": "Prompt must be a non-empty string.",
+        }
+
+    try:
+        client = get_gemini_client()
+        kwargs = {
+            "model": selected_model,
+            "contents": prompt.strip(),
+        }
+        if isinstance(system_instruction, str) and system_instruction.strip():
+            kwargs["config"] = {"system_instruction": system_instruction.strip()}
+
+        response = client.models.generate_content(**kwargs)
+        text = getattr(response, "text", None)
+
+        if not isinstance(text, str) or not text.strip():
+            return {
+                "success": False,
+                "text": None,
+                "model": selected_model,
+                "error": "Gemini returned an empty response.",
+            }
+
+        return {
+            "success": True,
+            "text": text.strip(),
+            "model": selected_model,
+            "error": None,
+        }
+
+    except GeminiConfigError as exc:
+        return {
+            "success": False,
+            "text": None,
+            "model": selected_model,
+            "error": str(exc),
+        }
+    except genai_errors.APIError as exc:
+        return {
+            "success": False,
+            "text": None,
+            "model": selected_model,
+            "error": _classify_api_error(exc),
+        }
+    except _NETWORK_ERRORS:
+        return {
+            "success": False,
+            "text": None,
+            "model": selected_model,
+            "error": "Network error while contacting Gemini API. Please check connectivity.",
+        }
+    except Exception:
+        return {
+            "success": False,
+            "text": None,
+            "model": selected_model,
+            "error": "An unexpected error occurred while communicating with Gemini.",
+        }
