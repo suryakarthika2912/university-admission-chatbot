@@ -1,1 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
 
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Admin Login | KGiSL Admission Chatbot</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+
+<body>
+    <div class="container">
+        <header>
+            <h1>KGiSL Institute of Technology</h1>
+            <p>Admission Chatbot Administration Portal</p>
+        </header>
+
+        <main class="login-card">
+            <div class="chat-header">
+                <h2>Administrator Sign In</h2>
+                <p>Sign in to manage courses, eligibility, and FAQs</p>
+            </div>
+
+            <div class="login-body">
+                {% if error %}
+                <div class="alert alert-error" role="alert">
+                    {{ error }}
+                </div>
+                {% endif %}
+
+                {% if logged_out %}
+                <div class="alert alert-success" role="status">
+                    You have been securely logged out.
+                </div>
+                {% endif %}
+
+                <form method="POST" action="{{ url_for('login') }}" class="admin-form">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <input type="hidden" name="next" value="{{ next_url or '' }}">
+
+                    <div class="form-group">
+                        <label for="username">Admin Username</label>
+                        <input
+                            type="text"
+                            id="username"
+                            name="username"
+                            value="{{ username or '' }}"
+                            placeholder="Enter admin username"
+                            autocomplete="username"
+                            required
+                        >
+                    </div>
+
+                    <div class="form-group">
+                        <label for="password">Password</label>
+                        <input
+                            type="password"
+                            id="password"
+                            name="password"
+                            placeholder="Enter password"
+                            autocomplete="current-password"
+                            required
+                        >
+                    </div>
+
+                    <button type="submit" class="btn btn-primary btn-block">Sign In</button>
+                </form>
+
+                <div class="login-footer-link">
+                    <a href="{{ url_for('home') }}">Back to Public Admission Chatbot</a>
+                </div>
+            </div>
+        </main>
+
+        <footer>
+            <p>© 2026 KGiSL Institute of Technology | Admission Assistant</p>
+        </footer>
+    </div>
+</body>
+
+</html>
