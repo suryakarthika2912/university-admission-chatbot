@@ -1,3 +1,4 @@
+
 # AI-Powered University Admission Chatbot (KGiSL Institute of Technology)
 
 AI-Powered University Admission Chatbot built with Flask, PostgreSQL, SQLAlchemy, and Google Gemini.
@@ -17,6 +18,7 @@ Store local secrets in `src/.env` and `src/.env.local` (both are ignored by Git 
 - `GEMINI_MODEL`: Gemini model identifier to use for generation (defaults to `gemini-3.8-flash` if omitted).
 
 Example `src/.env.local` entries (replace placeholders with your own values):
+
 ```env
 GEMINI_API_KEY=your-gemini-api-key
 GEMINI_MODEL=gemini-3.8-flash
