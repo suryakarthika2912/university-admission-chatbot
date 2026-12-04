@@ -4,11 +4,18 @@ import threading
 from google import genai
 from google.genai import errors as genai_errors
 
+_network_error_types = [ConnectionError, TimeoutError, OSError]
 try:
     import httpx2
-    _NETWORK_ERRORS = (ConnectionError, TimeoutError, OSError, httpx2.HTTPError)
+    _network_error_types.append(httpx2.HTTPError)
 except ImportError:
-    _NETWORK_ERRORS = (ConnectionError, TimeoutError, OSError)
+    pass
+try:
+    import requests
+    _network_error_types.append(requests.exceptions.RequestException)
+except ImportError:
+    pass
+_NETWORK_ERRORS = tuple(_network_error_types)
 
 DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
 
