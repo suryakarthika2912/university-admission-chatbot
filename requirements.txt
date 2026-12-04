@@ -19,5 +19,8 @@ Flask-CORS==5.0.0
 # Environment Configuration
 python-dotenv==1.0.1
 
+# Official Google Gemini AI SDK
+google-genai==3.7.0
+
 # Production WSGI HTTP Server (Linux-based deployment / Procfile)
 gunicorn==23.0.0

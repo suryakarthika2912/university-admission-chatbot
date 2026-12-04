@@ -1,9 +1,182 @@
 
 from flask import Blueprint, jsonify, request
-from db import Course, Eligibility
+from sqlalchemy import func
+from sqlalchemy.exc import SQLAlchemyError
+from auth import admin_api_required, csrf_protected
+from db import db, Course, Eligibility, FAQ
+from services.gemini_service import generate_response
+from services.prompt_builder import build_grounded_prompt, build_system_instruction
+from services.retrieval_service import (
+    is_greeting,
+    retrieve_admission_context,
+)
 
 # Create API blueprint
 api = Blueprint("api", __name__, url_prefix="/api")
+
+
+# ---------------------------------
+# Serialization & Validation Helpers
+# ---------------------------------
+def _serialize_course(course):
+    return {
+        "course_id": course.course_id,
+        "course_name": course.course_name,
+        "duration": course.duration,
+        "description": course.description,
+        "program_level": course.program_level,
+    }
+
+
+def _serialize_eligibility(record):
+    return {
+        "eligibility_id": record.eligibility_id,
+        "program_level": record.program_level,
+        "admission_type": record.admission_type,
+        "community": record.community,
+        "criteria": record.criteria,
+        "source_url": record.source_url,
+    }
+
+
+def _serialize_faq(faq):
+    return {
+        "faq_id": faq.faq_id,
+        "question": faq.question,
+        "answer": faq.answer,
+        "category": faq.category,
+    }
+
+
+def _validate_required_str(data, field_name, max_len=None):
+    val = data.get(field_name)
+    if not isinstance(val, str):
+        return None, f"'{field_name}' is required and must be a string."
+    cleaned = val.strip()
+    if not cleaned:
+        return None, f"'{field_name}' cannot be empty."
+    if max_len and len(cleaned) > max_len:
+        return None, f"'{field_name}' must not exceed {max_len} characters."
+    return cleaned, None
+
+
+def _validate_optional_str(data, field_name, max_len=None):
+    val = data.get(field_name)
+    if val is None:
+        return None, None
+    if not isinstance(val, str):
+        return None, f"'{field_name}' must be a string."
+    cleaned = val.strip()
+    if max_len and len(cleaned) > max_len:
+        return None, f"'{field_name}' must not exceed {max_len} characters."
+    return (cleaned or None), None
+
+
+def _validate_course_payload(data):
+    if not isinstance(data, dict):
+        return None, "Invalid JSON request body."
+
+    course_name, err = _validate_required_str(data, "course_name", max_len=150)
+    if err:
+        return None, err
+
+    duration, err = _validate_required_str(data, "duration", max_len=50)
+    if err:
+        return None, err
+
+    description, err = _validate_optional_str(data, "description")
+    if err:
+        return None, err
+
+    program_level, err = _validate_optional_str(data, "program_level", max_len=50)
+    if err:
+        return None, err
+
+    return {
+        "course_name": course_name,
+        "duration": duration,
+        "description": description,
+        "program_level": program_level,
+    }, None
+
+
+def _validate_eligibility_payload(data):
+    if not isinstance(data, dict):
+        return None, "Invalid JSON request body."
+
+    program_level, err = _validate_required_str(data, "program_level", max_len=50)
+    if err:
+        return None, err
+
+    admission_type, err = _validate_required_str(data, "admission_type", max_len=100)
+    if err:
+        return None, err
+
+    community, err = _validate_required_str(data, "community", max_len=100)
+    if err:
+        return None, err
+
+    criteria, err = _validate_required_str(data, "criteria")
+    if err:
+        return None, err
+
+    source_url, err = _validate_optional_str(data, "source_url", max_len=500)
+    if err:
+        return None, err
+
+    if source_url and not (
+        source_url.startswith("http://") or source_url.startswith("https://")
+    ):
+        return None, "'source_url' must start with http:// or https://."
+
+    return {
+        "program_level": program_level,
+        "admission_type": admission_type,
+        "community": community,
+        "criteria": criteria,
+        "source_url": source_url,
+    }, None
+
+
+def _validate_faq_payload(data):
+    if not isinstance(data, dict):
+        return None, "Invalid JSON request body."
+
+    question, err = _validate_required_str(data, "question", max_len=500)
+    if err:
+        return None, err
+
+    answer, err = _validate_required_str(data, "answer")
+    if err:
+        return None, err
+
+    category, err = _validate_optional_str(data, "category", max_len=100)
+    if err:
+        return None, err
+
+    return {
+        "question": question,
+        "answer": answer,
+        "category": category,
+    }, None
+
+
+# ---------------------------------
+# GET API: Admin dashboard summary counts
+# ---------------------------------
+@api.route("/admin/stats", methods=["GET"])
+@admin_api_required
+def get_admin_stats():
+    try:
+        return jsonify({
+            "courses": Course.query.count(),
+            "eligibility": Eligibility.query.count(),
+            "faqs": FAQ.query.count(),
+        }), 200
+    except SQLAlchemyError:
+        return jsonify({
+            "error": "Database error occurred while retrieving dashboard statistics."
+        }), 500
 
 
 # ---------------------------------
@@ -13,23 +186,87 @@ api = Blueprint("api", __name__, url_prefix="/api")
 def get_courses():
 
     # Fetch all courses from PostgreSQL
-    courses = Course.query.all()
-
-    # Store course details
-    course_list = []
+    courses = Course.query.order_by(Course.course_id.asc()).all()
 
     # Convert database records into dictionaries
-    for course in courses:
-        course_list.append({
-            "course_id": course.course_id,
-            "course_name": course.course_name,
-            "duration": course.duration,
-            "description": course.description,
-            "program_level": course.program_level
-        })
+    course_list = [_serialize_course(course) for course in courses]
 
     # Return course details as JSON
     return jsonify(course_list)
+
+
+# ---------------------------------
+# Admin Course CRUD APIs
+# ---------------------------------
+@api.route("/courses", methods=["POST"])
+@admin_api_required
+@csrf_protected
+def create_course():
+    payload, err = _validate_course_payload(request.get_json(silent=True))
+    if err:
+        return jsonify({"error": err}), 400
+
+    try:
+        new_course = Course(**payload)
+        db.session.add(new_course)
+        db.session.commit()
+        return jsonify({
+            "message": "Course added successfully.",
+            "course": _serialize_course(new_course),
+        }), 201
+    except SQLAlchemyError:
+        db.session.rollback()
+        return jsonify({
+            "error": "Database error occurred while saving the course."
+        }), 500
+
+
+@api.route("/courses/<int:course_id>", methods=["PUT"])
+@admin_api_required
+@csrf_protected
+def update_course(course_id):
+    course = db.session.get(Course, course_id)
+    if not course:
+        return jsonify({"error": "Course not found."}), 404
+
+    payload, err = _validate_course_payload(request.get_json(silent=True))
+    if err:
+        return jsonify({"error": err}), 400
+
+    try:
+        course.course_name = payload["course_name"]
+        course.duration = payload["duration"]
+        course.description = payload["description"]
+        course.program_level = payload["program_level"]
+        db.session.commit()
+        return jsonify({
+            "message": "Course updated successfully.",
+            "course": _serialize_course(course),
+        }), 200
+    except SQLAlchemyError:
+        db.session.rollback()
+        return jsonify({
+            "error": "Database error occurred while updating the course."
+        }), 500
+
+
+@api.route("/courses/<int:course_id>", methods=["DELETE"])
+@admin_api_required
+@csrf_protected
+def delete_course(course_id):
+    course = db.session.get(Course, course_id)
+    if not course:
+        return jsonify({"error": "Course not found."}), 404
+
+    try:
+        db.session.delete(course)
+        db.session.commit()
+        return jsonify({"message": "Course deleted successfully."}), 200
+    except SQLAlchemyError:
+        db.session.rollback()
+        return jsonify({
+            "error": "Database error occurred while deleting the course."
+        }), 500
 
 
 # ---------------------------------
@@ -39,24 +276,294 @@ def get_courses():
 def get_eligibility():
 
     # Fetch all eligibility records from PostgreSQL
-    eligibility_records = Eligibility.query.all()
-
-    # Store eligibility details
-    eligibility_list = []
+    eligibility_records = Eligibility.query.order_by(Eligibility.eligibility_id.asc()).all()
 
     # Convert database records into dictionaries
-    for record in eligibility_records:
-        eligibility_list.append({
-            "eligibility_id": record.eligibility_id,
-            "program_level": record.program_level,
-            "admission_type": record.admission_type,
-            "community": record.community,
-            "criteria": record.criteria,
-            "source_url": record.source_url
-        })
+    eligibility_list = [_serialize_eligibility(record) for record in eligibility_records]
 
     # Return eligibility details as JSON
     return jsonify(eligibility_list)
+
+
+# ---------------------------------
+# Admin Eligibility CRUD APIs
+# ---------------------------------
+@api.route("/eligibility", methods=["POST"])
+@admin_api_required
+@csrf_protected
+def create_eligibility():
+    payload, err = _validate_eligibility_payload(request.get_json(silent=True))
+    if err:
+        return jsonify({"error": err}), 400
+
+    try:
+        new_record = Eligibility(**payload)
+        db.session.add(new_record)
+        db.session.commit()
+        return jsonify({
+            "message": "Eligibility record added successfully.",
+            "eligibility": _serialize_eligibility(new_record),
+        }), 201
+    except SQLAlchemyError:
+        db.session.rollback()
+        return jsonify({
+            "error": "Database error occurred while saving the eligibility record."
+        }), 500
+
+
+@api.route("/eligibility/<int:eligibility_id>", methods=["PUT"])
+@admin_api_required
+@csrf_protected
+def update_eligibility(eligibility_id):
+    record = db.session.get(Eligibility, eligibility_id)
+    if not record:
+        return jsonify({"error": "Eligibility record not found."}), 404
+
+    payload, err = _validate_eligibility_payload(request.get_json(silent=True))
+    if err:
+        return jsonify({"error": err}), 400
+
+    try:
+        record.program_level = payload["program_level"]
+        record.admission_type = payload["admission_type"]
+        record.community = payload["community"]
+        record.criteria = payload["criteria"]
+        record.source_url = payload["source_url"]
+        db.session.commit()
+        return jsonify({
+            "message": "Eligibility record updated successfully.",
+            "eligibility": _serialize_eligibility(record),
+        }), 200
+    except SQLAlchemyError:
+        db.session.rollback()
+        return jsonify({
+            "error": "Database error occurred while updating the eligibility record."
+        }), 500
+
+
+@api.route("/eligibility/<int:eligibility_id>", methods=["DELETE"])
+@admin_api_required
+@csrf_protected
+def delete_eligibility(eligibility_id):
+    record = db.session.get(Eligibility, eligibility_id)
+    if not record:
+        return jsonify({"error": "Eligibility record not found."}), 404
+
+    try:
+        db.session.delete(record)
+        db.session.commit()
+        return jsonify({"message": "Eligibility record deleted successfully."}), 200
+    except SQLAlchemyError:
+        db.session.rollback()
+        return jsonify({
+            "error": "Database error occurred while deleting the eligibility record."
+        }), 500
+
+
+# ---------------------------------
+# GET API: Retrieve all FAQ records (with optional category filter)
+# ---------------------------------
+@api.route("/faqs", methods=["GET"])
+def get_faqs():
+    try:
+        category = (request.args.get("category") or "").strip()
+
+        # Fetch FAQ records from PostgreSQL, optionally filtered by category
+        query = FAQ.query
+        if category:
+            query = query.filter(func.lower(FAQ.category) == category.lower())
+
+        faqs = query.order_by(FAQ.faq_id.asc()).all()
+        faq_list = [_serialize_faq(faq) for faq in faqs]
+
+        return jsonify(faq_list), 200
+
+    except SQLAlchemyError:
+        return jsonify({
+            "error": "Database error occurred while retrieving FAQs."
+        }), 500
+
+
+# ---------------------------------
+# Admin FAQ CRUD APIs
+# ---------------------------------
+@api.route("/faqs", methods=["POST"])
+@admin_api_required
+@csrf_protected
+def create_faq():
+    payload, err = _validate_faq_payload(request.get_json(silent=True))
+    if err:
+        return jsonify({"error": err}), 400
+
+    try:
+        new_faq = FAQ(**payload)
+        db.session.add(new_faq)
+        db.session.commit()
+
+        return jsonify({
+            "message": "FAQ added successfully.",
+            "faq": _serialize_faq(new_faq),
+        }), 201
+
+    except SQLAlchemyError:
+        db.session.rollback()
+        return jsonify({
+            "error": "Database error occurred while saving the FAQ."
+        }), 500
+
+
+@api.route("/faqs/<int:faq_id>", methods=["PUT"])
+@admin_api_required
+@csrf_protected
+def update_faq(faq_id):
+    faq = db.session.get(FAQ, faq_id)
+    if not faq:
+        return jsonify({"error": "FAQ not found."}), 404
+
+    payload, err = _validate_faq_payload(request.get_json(silent=True))
+    if err:
+        return jsonify({"error": err}), 400
+
+    try:
+        faq.question = payload["question"]
+        faq.answer = payload["answer"]
+        faq.category = payload["category"]
+        db.session.commit()
+
+        return jsonify({
+            "message": "FAQ updated successfully.",
+            "faq": _serialize_faq(faq),
+        }), 200
+    except SQLAlchemyError:
+        db.session.rollback()
+        return jsonify({
+            "error": "Database error occurred while updating the FAQ."
+        }), 500
+
+
+@api.route("/faqs/<int:faq_id>", methods=["DELETE"])
+@admin_api_required
+@csrf_protected
+def delete_faq(faq_id):
+    faq = db.session.get(FAQ, faq_id)
+    if not faq:
+        return jsonify({"error": "FAQ not found."}), 404
+
+    try:
+        db.session.delete(faq)
+        db.session.commit()
+        return jsonify({"message": "FAQ deleted successfully."}), 200
+    except SQLAlchemyError:
+        db.session.rollback()
+        return jsonify({
+            "error": "Database error occurred while deleting the FAQ."
+        }), 500
+
+
+def _build_deterministic_fallback(retrieval_context):
+    """
+    Build a deterministic keyword-based response from retrieved PostgreSQL records
+    when Gemini is unavailable or returns an error.
+    """
+    intent = retrieval_context["intent"]
+    courses = retrieval_context["courses"]
+    eligibility_records = retrieval_context["eligibility"]
+    faqs = retrieval_context["faqs"]
+    program_level = intent["program_level"]
+
+    # 1. Handle eligibility questions
+    if intent["is_eligibility_question"] and not intent["is_explicit_faq_request"]:
+        if eligibility_records:
+            response = "Here are the KGiSL admission eligibility details:\n"
+            for record in eligibility_records:
+                response += (
+                    f"\nAdmission Type: {record['admission_type']}\n"
+                    f"Community: {record['community']}\n"
+                    f"Criteria: {record['criteria']}\n"
+                    f"Source: {record['source_url']}\n"
+                )
+            return response
+        return (
+            "Sorry, no matching eligibility information "
+            "is currently available in our database."
+        )
+
+    # 2. Prioritize fee and FAQ-topic queries over course listings
+    if intent.get("is_fee_question") or (
+        intent.get("has_faq_topic_intent") and faqs
+    ):
+        if faqs:
+            best_faq = faqs[0]
+            if best_faq.get("category"):
+                return (
+                    f"{best_faq['category']} FAQ: {best_faq['question']}\n\n"
+                    f"{best_faq['answer']}"
+                )
+            return f"{best_faq['question']}\n\n{best_faq['answer']}"
+        return (
+            "I'm sorry, I couldn't find fee details matching your question in our records.\n"
+            "Please contact our Admissions Office at +91-9095244488 / admission@kgkite.ac.in "
+            "(https://www.kgkite.ac.in/admission/) for confirmed academic-year fee information."
+        )
+
+    # 3. Handle course and programme questions
+    if (
+        intent["is_course_question"]
+        or (program_level and not intent["has_faq_topic_intent"])
+    ) and not intent["is_explicit_faq_request"]:
+        if courses:
+            course_details = [
+                f"{course['course_name']} - "
+                f"Duration: {course['duration']} - "
+                f"Level: {course['program_level'] or 'Not specified'}"
+                for course in courses
+            ]
+            if program_level:
+                return (
+                    f"Here are the {program_level} programmes "
+                    "available in our database:\n"
+                    + "\n".join(course_details)
+                )
+            return (
+                "Here are the programmes stored in our database:\n"
+                + "\n".join(course_details)
+            )
+        if program_level:
+            return (
+                f"Sorry, no {program_level} programme information "
+                "is currently available."
+            )
+        return "Sorry, no matching programme information is currently available."
+
+    # 4. Handle matched FAQ records
+    if faqs:
+        best_faq = faqs[0]
+        if best_faq.get("category"):
+            return (
+                f"{best_faq['category']} FAQ: {best_faq['question']}\n\n"
+                f"{best_faq['answer']}"
+            )
+        return f"{best_faq['question']}\n\n{best_faq['answer']}"
+
+    # 4. Handle direct course-name queries even without the word "course"
+    if courses:
+        course_details = [
+            f"{course['course_name']} - "
+            f"Duration: {course['duration']} - "
+            f"Level: {course['program_level'] or 'Not specified'}"
+            for course in courses
+        ]
+        return (
+            "Here are the matching programmes stored in our database:\n"
+            + "\n".join(course_details)
+        )
+
+    # 5. Polite response when no matching records are found
+    return (
+        "I'm sorry, I couldn't find a matching answer in our admission records.\n"
+        "Could you please rephrase your question, or contact our Admissions Office at "
+        "+91-9095244488 / admission@kgkite.ac.in (https://www.kgkite.ac.in/admission/)?"
+    )
 
 
 # ---------------------------------
@@ -69,7 +576,8 @@ def chat():
     data = request.get_json(silent=True) or {}
 
     # Extract the user's question
-    message = data.get("message", "").strip()
+    raw_message = data.get("message", "")
+    message = raw_message.strip() if isinstance(raw_message, str) else ""
 
     # Check whether the user entered a question
     if not message:
@@ -77,254 +585,42 @@ def chat():
             "error": "Please enter a question."
         }), 400
 
-    # Convert the question into lowercase
-    user_question = message.lower()
-
-    # Normalize punctuation
-    normalized_question = (
-        user_question
-        .replace(".", " ")
-        .replace("-", " ")
-        .replace(",", " ")
-        .replace("?", " ")
-    )
-
-    # Split the question into individual words
-    question_words = normalized_question.split()
-
-    # ---------------------------------
-    # Identify programme level
-    # ---------------------------------
-
-    program_level = None
-
-    if (
-        "ug" in question_words
-        or "undergraduate" in question_words
-    ):
-        program_level = "UG"
-
-    elif (
-        "pg" in question_words
-        or "postgraduate" in question_words
-    ):
-        program_level = "PG"
-
-    elif (
-        "phd" in question_words
-        or "doctoral" in question_words
-        or "ph d" in normalized_question
-    ):
-        program_level = "Ph.D."
-
-    # ---------------------------------
-    # Identify course questions
-    # ---------------------------------
-
-    is_course_question = any(
-        word in question_words
-        for word in [
-            "course",
-            "courses",
-            "program",
-            "programs",
-            "programme",
-            "programmes",
-            "degree",
-            "degrees"
-        ]
-    )
-
-    # ---------------------------------
-    # Identify eligibility questions
-    # ---------------------------------
-
-    is_eligibility_question = any(
-        word in question_words
-        for word in [
-            "eligibility",
-            "eligible",
-            "qualification",
-            "qualifications",
-            "requirement",
-            "requirements"
-        ]
-    )
-
-    # ---------------------------------
-    # Identify community category
-    # ---------------------------------
-
-    community = None
-
-    if "bc" in question_words:
-        community = "BC"
-
-    elif "mbc" in question_words:
-        community = "MBC"
-
-    elif (
-        "oc" in question_words
-        or "obc" in question_words
-    ):
-        community = "Other Communities"
-
-    elif any(
-        word in question_words
-        for word in ["sc", "sca", "st"]
-    ):
-        community = "SC/SCA/ST"
-
-    elif (
-        "other" in question_words
-        and "community" in question_words
-    ):
-        community = "Other Communities"
-
-    # ---------------------------------
-    # Identify admission type
-    # ---------------------------------
-
-    admission_type = None
-
-    if "lateral" in question_words:
-        admission_type = "Lateral Entry"
-
-    elif (
-        "first" in question_words
-        and "year" in question_words
-    ):
-        admission_type = "First Year"
-
-    # ---------------------------------
-    # Handle eligibility questions
-    # ---------------------------------
-
-    if is_eligibility_question:
-
-        # Retrieve UG eligibility records
-        eligibility_query = Eligibility.query.filter_by(
-            program_level="UG"
-        )
-
-        # Filter by community if specified
-        if community:
-            eligibility_query = eligibility_query.filter_by(
-                community=community
-            )
-
-        # Filter by admission type if specified
-        if admission_type:
-            eligibility_query = eligibility_query.filter_by(
-                admission_type=admission_type
-            )
-
-        # Fetch matching records
-        records = eligibility_query.all()
-
-        # Prepare chatbot response
-        if records:
-
-            response = (
-                "Here are the KGiSL admission eligibility details:\n"
-            )
-
-            for record in records:
-
-                response += (
-                    f"\nAdmission Type: {record.admission_type}\n"
-                    f"Community: {record.community}\n"
-                    f"Criteria: {record.criteria}\n"
-                    f"Source: {record.source_url}\n"
-                )
-
-        else:
-
-            response = (
-                "Sorry, no matching eligibility information "
-                "is currently available in our database."
-            )
-
-    # ---------------------------------
-    # Handle course and programme questions
-    # ---------------------------------
-
-    elif is_course_question or program_level:
-
-        # Filter programmes based on requested level
-        if program_level:
-
-            courses = Course.query.filter_by(
-                program_level=program_level
-            ).all()
-
-        else:
-
-            courses = Course.query.all()
-
-        # Check whether programmes exist
-        if courses:
-
-            course_details = []
-
-            # Extract programme details
-            for course in courses:
-
-                course_details.append(
-                    f"{course.course_name} - "
-                    f"Duration: {course.duration} - "
-                    f"Level: {course.program_level or 'Not specified'}"
-                )
-
-            # Prepare response
-            if program_level:
-
-                response = (
-                    f"Here are the {program_level} programmes "
-                    "available in our database:\n"
-                    + "\n".join(course_details)
-                )
-
-            else:
-
-                response = (
-                    "Here are the programmes stored in our database:\n"
-                    + "\n".join(course_details)
-                )
-
-        else:
-
-            if program_level:
-
-                response = (
-                    f"Sorry, no {program_level} programme information "
-                    "is currently available."
-                )
-
-            else:
-
-                response = (
-                    "Sorry, no programme information is currently available."
-                )
-
-    # ---------------------------------
-    # Handle unsupported questions
-    # ---------------------------------
-
-    else:
-
+    # Return welcome message directly for simple greetings
+    if is_greeting(message):
         response = (
             "Welcome to KGiSL Admission Chatbot!\n"
             "I can help you with:\n"
             "1. UG, PG and Ph.D. programmes\n"
             "2. Admission eligibility\n"
             "3. First-year admission requirements\n"
-            "4. Lateral-entry requirements"
+            "4. Lateral-entry requirements\n"
+            "5. General admission FAQs (fees, scholarships, hostel, contact, process)"
         )
+        return jsonify({
+            "user_message": message,
+            "bot_response": response
+        }), 200
 
-    # ---------------------------------
-    # Return chatbot response as JSON
-    # ---------------------------------
+    # 1. Retrieve relevant PostgreSQL records for grounding
+    retrieval_context = retrieve_admission_context(message)
+    if retrieval_context["db_error"]:
+        return jsonify({
+            "error": "Unable to search admission records right now due to a database error."
+        }), 500
+
+    # 2. Build grounded prompt and attempt Gemini generation
+    system_instruction = build_system_instruction()
+    grounded_prompt = build_grounded_prompt(message, retrieval_context)
+    gemini_result = generate_response(
+        prompt=grounded_prompt,
+        system_instruction=system_instruction,
+    )
+
+    # 3. Use Gemini response when available, otherwise fall back deterministically
+    if gemini_result["success"] and gemini_result["text"]:
+        response = gemini_result["text"]
+    else:
+        response = _build_deterministic_fallback(retrieval_context)
 
     return jsonify({
         "user_message": message,

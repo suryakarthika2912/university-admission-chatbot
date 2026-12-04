@@ -3,6 +3,70 @@
 const chatBox = document.getElementById("chat-box");
 const userInput = document.getElementById("user-input");
 const sendBtn = document.getElementById("send-btn");
+let isSending = false;
+
+
+function createSafeLink(url, label) {
+    if (!/^https?:\/\//i.test(url)) {
+        return document.createTextNode(label || url);
+    }
+    const link = document.createElement("a");
+    link.href = url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.className = "chat-link";
+    link.textContent = label || url;
+    return link;
+}
+
+
+// Safely append plain text with Markdown bold (**text**), Markdown links ([text](url)),
+// and bare http/https URLs using DOM nodes only (never innerHTML)
+function appendFormattedText(container, text, insideStrong = false) {
+    const tokenPattern = /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|\*\*([^*\n]+)\*\*|(https?:\/\/[^\s<>"']+)/g;
+    let lastIndex = 0;
+    let match;
+
+    while ((match = tokenPattern.exec(text)) !== null) {
+        if (match.index > lastIndex) {
+            container.appendChild(
+                document.createTextNode(text.slice(lastIndex, match.index))
+            );
+        }
+
+        if (match[1] !== undefined && match[2] !== undefined) {
+            // Markdown link: [label](https://...)
+            container.appendChild(createSafeLink(match[2], match[1]));
+        } else if (match[3] !== undefined && !insideStrong) {
+            // Markdown bold: **content**
+            const strong = document.createElement("strong");
+            appendFormattedText(strong, match[3], true);
+            container.appendChild(strong);
+        } else if (match[4] !== undefined) {
+            // Bare URL with trailing punctuation trimmed safely
+            let rawUrl = match[4];
+            let trailing = "";
+            while (rawUrl.length > 0 && /[.,;:!?)]$/.test(rawUrl)) {
+                trailing = rawUrl.slice(-1) + trailing;
+                rawUrl = rawUrl.slice(0, -1);
+            }
+            if (rawUrl) {
+                container.appendChild(createSafeLink(rawUrl, rawUrl));
+            }
+            if (trailing) {
+                container.appendChild(document.createTextNode(trailing));
+            }
+        } else {
+            container.appendChild(document.createTextNode(match[0]));
+        }
+
+        lastIndex = tokenPattern.lastIndex;
+    }
+
+    if (lastIndex < text.length) {
+        container.appendChild(document.createTextNode(text.slice(lastIndex)));
+    }
+}
 
 
 // Function to display a message in the chat
@@ -14,19 +78,36 @@ function addMessage(message, className) {
     // Assign the message style
     messageElement.className = className;
 
-    // Add message text safely
-    messageElement.textContent = message;
+    // Preserve line breaks in multi-line responses (courses, eligibility, FAQs)
+    messageElement.style.whiteSpace = "pre-line";
+
+    // Normalize line endings, collapse excessive blank lines, and provide a friendly fallback
+    const formattedMessage =
+        typeof message === "string" && message.trim() !== ""
+            ? message.replace(/\r\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim()
+            : "Sorry, I couldn't find an answer for that right now. Please try rephrasing your question.";
+
+    // Add message text safely with clickable source URLs
+    appendFormattedText(messageElement, formattedMessage);
 
     // Display the message
     chatBox.appendChild(messageElement);
 
-    // Scroll to the latest message
+    // Scroll to the latest message after layout update
     chatBox.scrollTop = chatBox.scrollHeight;
+    if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => {
+            chatBox.scrollTop = chatBox.scrollHeight;
+        });
+    }
 }
 
 
 // Function to send a message to Flask
 async function sendMessage() {
+    if (isSending || sendBtn.disabled) {
+        return;
+    }
 
     // Get user input and remove extra spaces
     const message = userInput.value.trim();
@@ -35,6 +116,8 @@ async function sendMessage() {
     if (message === "") {
         return;
     }
+
+    isSending = true;
 
     // Display the user's message
     addMessage(message, "user-message");
@@ -67,11 +150,20 @@ async function sendMessage() {
 
         // Check whether the API returned an error
         if (!response.ok) {
-            throw new Error(data.error || "Something went wrong.");
+            addMessage(
+                (data && data.error) || "Sorry, something went wrong. Please try again.",
+                "bot-message"
+            );
+            return;
         }
 
-        // Display the chatbot's response
-        addMessage(data.bot_response, "bot-message");
+        // Display the chatbot's response or a friendly fallback if unavailable
+        const reply =
+            data && typeof data.bot_response === "string" && data.bot_response.trim() !== ""
+                ? data.bot_response
+                : "I'm sorry, I couldn't find an answer to that question. Could you please rephrase it?";
+
+        addMessage(reply, "bot-message");
 
     } catch (error) {
 
@@ -86,8 +178,10 @@ async function sendMessage() {
 
     } finally {
 
-        // Enable the Send button again
+        // Enable the Send button again and refocus input
+        isSending = false;
         sendBtn.disabled = false;
+        userInput.focus();
     }
 }
 
@@ -97,9 +191,10 @@ sendBtn.addEventListener("click", sendMessage);
 
 
 // Send message when Enter key is pressed
-userInput.addEventListener("keypress", function(event) {
+userInput.addEventListener("keydown", function(event) {
 
     if (event.key === "Enter") {
+        event.preventDefault();
         sendMessage();
     }
 

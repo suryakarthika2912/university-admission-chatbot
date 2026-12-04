@@ -1,1 +1,256 @@
+<!DOCTYPE html>
+<html lang="en">
 
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="csrf-token" content="{{ csrf_token() }}">
+    <title>Admin Dashboard | KGiSL Admission Chatbot</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+
+<body>
+    <div class="admin-shell">
+        <header class="admin-topbar">
+            <div class="admin-brand">
+                <h1>KGiSL Institute of Technology</h1>
+                <p>Admission Chatbot Admin Dashboard</p>
+            </div>
+            <div class="admin-user-actions">
+                <span class="admin-user-badge">Signed in as <strong>{{ admin_username }}</strong></span>
+                <a href="{{ url_for('home') }}" class="btn btn-secondary btn-sm">Public Chatbot</a>
+            </div>
+        </header>
+
+        <div class="admin-layout">
+            <nav class="admin-sidebar" aria-label="Admin Navigation">
+                <button type="button" class="nav-btn active" data-section="dashboard-section">Dashboard</button>
+                <button type="button" class="nav-btn" data-section="courses-section">Manage Courses</button>
+                <button type="button" class="nav-btn" data-section="eligibility-section">Manage Eligibility</button>
+                <button type="button" class="nav-btn" data-section="faqs-section">Manage FAQs</button>
+
+                <form method="POST" action="{{ url_for('logout') }}" class="logout-form">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button type="submit" class="nav-btn nav-logout">Logout</button>
+                </form>
+            </nav>
+
+            <main class="admin-main">
+                <div id="admin-alert" class="alert hidden" role="status"></div>
+
+                <!-- Dashboard Overview -->
+                <section id="dashboard-section" class="admin-section active">
+                    <div class="section-header">
+                        <h2>Dashboard Overview</h2>
+                        <p>Live summary of knowledge base records in PostgreSQL</p>
+                    </div>
+
+                    <div class="stats-grid">
+                        <div class="stat-card">
+                            <span class="stat-label">Total Courses</span>
+                            <strong id="stat-courses" class="stat-value">{{ total_courses }}</strong>
+                            <button type="button" class="btn btn-link" data-jump="courses-section">Manage Courses →</button>
+                        </div>
+
+                        <div class="stat-card">
+                            <span class="stat-label">Total Eligibility Records</span>
+                            <strong id="stat-eligibility" class="stat-value">{{ total_eligibility }}</strong>
+                            <button type="button" class="btn btn-link" data-jump="eligibility-section">Manage Eligibility →</button>
+                        </div>
+
+                        <div class="stat-card">
+                            <span class="stat-label">Total FAQs</span>
+                            <strong id="stat-faqs" class="stat-value">{{ total_faqs }}</strong>
+                            <button type="button" class="btn btn-link" data-jump="faqs-section">Manage FAQs →</button>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- Manage Courses -->
+                <section id="courses-section" class="admin-section">
+                    <div class="section-header">
+                        <h2>Manage Courses</h2>
+                        <p>Add, update, or remove UG, PG, and Ph.D. programmes</p>
+                    </div>
+
+                    <div class="admin-card">
+                        <h3 id="course-form-title">Add New Course</h3>
+                        <form id="course-form" class="admin-form">
+                            <input type="hidden" id="course-id">
+                            <div class="form-row">
+                                <div class="form-group">
+                                    <label for="course-name">Course Name *</label>
+                                    <input type="text" id="course-name" maxlength="150" required placeholder="e.g., B.E. Computer Science and Engineering">
+                                </div>
+                                <div class="form-group">
+                                    <label for="course-duration">Duration *</label>
+                                    <input type="text" id="course-duration" maxlength="50" required placeholder="e.g., 4 years">
+                                </div>
+                                <div class="form-group">
+                                    <label for="course-level">Programme Level</label>
+                                    <select id="course-level">
+                                        <option value="">Not specified</option>
+                                        <option value="UG">UG</option>
+                                        <option value="PG">PG</option>
+                                        <option value="Ph.D.">Ph.D.</option>
+                                    </select>
+                                </div>
+                            </div>
+                            <div class="form-group">
+                                <label for="course-description">Description</label>
+                                <textarea id="course-description" rows="2" placeholder="Optional course description"></textarea>
+                            </div>
+                            <div class="form-actions">
+                                <button type="submit" id="course-submit-btn" class="btn btn-primary">Add Course</button>
+                                <button type="button" id="course-cancel-btn" class="btn btn-secondary hidden">Cancel Edit</button>
+                            </div>
+                        </form>
+                    </div>
+
+                    <div class="admin-card">
+                        <h3>Existing Courses</h3>
+                        <div class="table-responsive">
+                            <table class="admin-table">
+                                <thead>
+                                    <tr>
+                                        <th>ID</th>
+                                        <th>Course Name</th>
+                                        <th>Level</th>
+                                        <th>Duration</th>
+                                        <th>Description</th>
+                                        <th>Actions</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="courses-table-body"></tbody>
+                            </table>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- Manage Eligibility -->
+                <section id="eligibility-section" class="admin-section">
+                    <div class="section-header">
+                        <h2>Manage Eligibility</h2>
+                        <p>Maintain admission eligibility rules by programme, admission type, and community</p>
+                    </div>
+
+                    <div class="admin-card">
+                        <h3 id="eligibility-form-title">Add New Eligibility Record</h3>
+                        <form id="eligibility-form" class="admin-form">
+                            <input type="hidden" id="eligibility-id">
+                            <div class="form-row">
+                                <div class="form-group">
+                                    <label for="elig-level">Programme Level *</label>
+                                    <input type="text" id="elig-level" maxlength="50" required placeholder="e.g., UG, PG, Ph.D.">
+                                </div>
+                                <div class="form-group">
+                                    <label for="elig-type">Admission Type *</label>
+                                    <input type="text" id="elig-type" maxlength="100" required placeholder="e.g., First Year or Lateral Entry">
+                                </div>
+                                <div class="form-group">
+                                    <label for="elig-community">Community *</label>
+                                    <input type="text" id="elig-community" maxlength="100" required placeholder="e.g., OC, BC, MBC, SC/SCA/ST">
+                                </div>
+                            </div>
+                            <div class="form-group">
+                                <label for="elig-criteria">Eligibility Criteria *</label>
+                                <textarea id="elig-criteria" rows="3" required placeholder="Enter official eligibility requirements"></textarea>
+                            </div>
+                            <div class="form-group">
+                                <label for="elig-source">Official Source URL</label>
+                                <input type="url" id="elig-source" maxlength="500" placeholder="https://www.kgkite.ac.in/admission/">
+                            </div>
+                            <div class="form-actions">
+                                <button type="submit" id="elig-submit-btn" class="btn btn-primary">Add Eligibility Record</button>
+                                <button type="button" id="elig-cancel-btn" class="btn btn-secondary hidden">Cancel Edit</button>
+                            </div>
+                        </form>
+                    </div>
+
+                    <div class="admin-card">
+                        <h3>Existing Eligibility Records</h3>
+                        <div class="table-responsive">
+                            <table class="admin-table">
+                                <thead>
+                                    <tr>
+                                        <th>ID</th>
+                                        <th>Level</th>
+                                        <th>Admission Type</th>
+                                        <th>Community</th>
+                                        <th>Criteria</th>
+                                        <th>Source</th>
+                                        <th>Actions</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="eligibility-table-body"></tbody>
+                            </table>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- Manage FAQs -->
+                <section id="faqs-section" class="admin-section">
+                    <div class="section-header">
+                        <h2>Manage FAQs</h2>
+                        <p>Add, edit, filter, or delete admission FAQs used by the chatbot</p>
+                    </div>
+
+                    <div class="admin-card">
+                        <h3 id="faq-form-title">Add New FAQ</h3>
+                        <form id="faq-form" class="admin-form">
+                            <input type="hidden" id="faq-id">
+                            <div class="form-row">
+                                <div class="form-group form-group-wide">
+                                    <label for="faq-question">Question *</label>
+                                    <input type="text" id="faq-question" maxlength="500" required placeholder="Enter the frequently asked question">
+                                </div>
+                                <div class="form-group">
+                                    <label for="faq-category">Category</label>
+                                    <input type="text" id="faq-category" maxlength="100" placeholder="e.g., Admissions, Scholarships, Fees">
+                                </div>
+                            </div>
+                            <div class="form-group">
+                                <label for="faq-answer">Answer *</label>
+                                <textarea id="faq-answer" rows="4" required placeholder="Enter the verified answer (include official source URL if applicable)"></textarea>
+                            </div>
+                            <div class="form-actions">
+                                <button type="submit" id="faq-submit-btn" class="btn btn-primary">Add FAQ</button>
+                                <button type="button" id="faq-cancel-btn" class="btn btn-secondary hidden">Cancel Edit</button>
+                            </div>
+                        </form>
+                    </div>
+
+                    <div class="admin-card">
+                        <div class="card-toolbar">
+                            <h3>Existing FAQs</h3>
+                            <div class="filter-bar">
+                                <label for="faq-category-filter">Filter by Category:</label>
+                                <select id="faq-category-filter">
+                                    <option value="">All Categories</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div class="table-responsive">
+                            <table class="admin-table">
+                                <thead>
+                                    <tr>
+                                        <th>ID</th>
+                                        <th>Category</th>
+                                        <th>Question</th>
+                                        <th>Answer</th>
+                                        <th>Actions</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="faqs-table-body"></tbody>
+                            </table>
+                        </div>
+                    </div>
+                </section>
+            </main>
+        </div>
+    </div>
+
+    <script src="{{ url_for('static', filename='admin.js') }}"></script>
+</body>
+
+</html>
