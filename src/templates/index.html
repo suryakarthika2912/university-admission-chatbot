@@ -9,6 +9,9 @@
     <!-- Make website responsive -->
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
+    <!-- CSRF token for state-changing requests -->
+    <meta name="csrf-token" content="{{ csrf_token() }}">
+
     <!-- Website title -->
     <title>KGiSL Admission Chatbot</title>
 
@@ -31,12 +34,15 @@
         <main class="chat-container">
 
             <div class="chat-header">
-                <h2>Admission Assistant</h2>
-                <p>Ask me anything about admissions!</p>
+                <div class="chat-header-info">
+                    <h2>Admission Assistant</h2>
+                    <p>Ask me anything about admissions!</p>
+                </div>
+                <button type="button" id="reset-chat-btn" class="reset-chat-btn">New Conversation</button>
             </div>
 
             <!-- Chat messages -->
-            <div id="chat-box" class="chat-box">
+            <div id="chat-box" class="chat-box" aria-live="polite">
 
                 <div class="bot-message">Hello! Welcome to KGiSL Institute of Technology.
 How can I help you with admissions, courses, eligibility, or FAQs today?</div>

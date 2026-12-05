@@ -145,6 +145,29 @@ ELIGIBILITY_TRIGGER_WORDS = {
     "requirement", "requirements", "criteria", "percentage", "marks", "cutoff"
 }
 
+ORDINAL_MAP = {
+    "first": 0, "1st": 0,
+    "second": 1, "2nd": 1,
+    "third": 2, "3rd": 2,
+    "fourth": 3, "4th": 3,
+    "fifth": 4, "5th": 4,
+    "sixth": 5, "6th": 5,
+    "seventh": 6, "7th": 6,
+    "eighth": 7, "8th": 7,
+    "ninth": 8, "9th": 8,
+    "tenth": 9, "10th": 9,
+    "last": -1,
+}
+
+PRONOUN_FOLLOWUP_PATTERNS = (
+    r"\bthat\s+(?:course|program|programme|one|branch|degree)\b",
+    r"\bthis\s+(?:course|program|programme|one|branch|degree)\b",
+    r"\b(?:it|its)\b",
+    r"\btell\s+me\s+more\b",
+    r"\bmore\s+(?:details|info|information|about)\b",
+    r"\bexplain\s+more\b",
+)
+
 
 def is_greeting(message_text):
     """
@@ -270,11 +293,162 @@ def extract_faq_terms(message_text):
     return cleaned, primary_groups, synonym_terms
 
 
-def analyze_question_intent(message_text):
+def _extract_listed_courses_from_text(text, all_courses):
+    """
+    Extract Course objects referenced in a message in order of appearance,
+    preferring the longest matching course name per line to avoid substring collisions.
+    """
+    if not text or not all_courses:
+        return []
+
+    sorted_by_len = sorted(
+        all_courses,
+        key=lambda c: len(c.course_name or ""),
+        reverse=True,
+    )
+
+    found = []
+    seen_ids = set()
+    for line in text.splitlines():
+        line_lower = line.lower()
+        for course in sorted_by_len:
+            cname = (course.course_name or "").strip()
+            if not cname:
+                continue
+            if cname.lower() in line_lower:
+                if course.course_id not in seen_ids:
+                    seen_ids.add(course.course_id)
+                    found.append(course)
+                break
+    return found
+
+
+def _find_most_recent_single_course(history, all_courses):
+    """
+    Walk backward through conversation history to find the most recently discussed
+    specific course (a turn mentioning a single specific course).
+    """
+    for msg in reversed(history or []):
+        matched = _extract_listed_courses_from_text(msg.get("content", ""), all_courses)
+        if len(matched) == 1:
+            return matched[0]
+    return None
+
+
+def resolve_follow_up_context(message_text, history):
+    """
+    Resolve ordinal references ("the second one"), demonstrative/pronoun references
+    ("that course", "its eligibility", "its fee"), and brief follow-ups using
+    bounded conversation history and existing database records.
+    """
+    result = {
+        "resolved_course": None,
+        "resolution_note": None,
+        "inherited_program_level": None,
+        "inherited_eligibility": False,
+        "inherited_faq_query": None,
+    }
+
+    if not history:
+        return result
+
+    lowered = (message_text or "").lower()
+    all_courses = Course.query.order_by(Course.course_id.asc()).all()
+
+    # 1. Check ordinal references (e.g., "tell me more about the second one")
+    ordinal_match = re.search(
+        r"\b(first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th|sixth|6th|"
+        r"seventh|7th|eighth|8th|ninth|9th|tenth|10th|last)\b",
+        lowered,
+    )
+    has_ordinal_target = bool(
+        ordinal_match
+        and (
+            re.search(
+                r"\b(?:one|course|program|programme|option|branch|degree|item)\b",
+                lowered,
+            )
+            or re.search(
+                r"\b(?:about|explain|describe|select|choose|pick)\s+(?:the\s+)?\w+\b",
+                lowered,
+            )
+        )
+        and "first year" not in lowered
+        and "second year" not in lowered
+    )
+
+    if has_ordinal_target:
+        idx = ORDINAL_MAP[ordinal_match.group(1)]
+        for msg in reversed(history):
+            if msg.get("role") != "assistant":
+                continue
+            listed = _extract_listed_courses_from_text(msg.get("content", ""), all_courses)
+            if len(listed) >= 2:
+                try:
+                    target_course = listed[idx]
+                except IndexError:
+                    target_course = None
+                if target_course is not None:
+                    result["resolved_course"] = target_course
+                    result["inherited_program_level"] = target_course.program_level
+                    result["resolution_note"] = (
+                        f'The student\'s reference "{ordinal_match.group(0)}" refers to '
+                        f'"{target_course.course_name}" from the previous response.'
+                    )
+                    return result
+
+    # 2. Check demonstrative / pronoun follow-ups ("that course", "its eligibility", "tell me more")
+    has_pronoun_followup = any(re.search(pat, lowered) for pat in PRONOUN_FOLLOWUP_PATTERNS)
+    if has_pronoun_followup:
+        recent_course = _find_most_recent_single_course(history, all_courses)
+        if recent_course is not None:
+            result["resolved_course"] = recent_course
+            result["inherited_program_level"] = recent_course.program_level
+            result["resolution_note"] = (
+                f'The student\'s follow-up refers to the previously discussed course '
+                f'"{recent_course.course_name}".'
+            )
+            return result
+
+        # If no single course was active, inherit previous user topic for brief "tell me more"
+        for msg in reversed(history):
+            if msg.get("role") == "user":
+                prev_text = msg.get("content", "")
+                if prev_text.strip():
+                    result["inherited_faq_query"] = prev_text
+                    result["resolution_note"] = (
+                        f'The student\'s follow-up continues the previous question: "{prev_text}".'
+                    )
+                    break
+
+    # 3. Brief community or admission-type follow-ups (e.g., "What about MBC?", "What about lateral entry?")
+    words = re.sub(r"[^a-z0-9\s]", " ", lowered).split()
+    has_comm_or_adm = any(
+        w in {"bc", "mbc", "oc", "obc", "sc", "sca", "st", "lateral", "first"}
+        for w in words
+    )
+    if has_comm_or_adm and not any(w in ELIGIBILITY_TRIGGER_WORDS for w in words):
+        for msg in reversed(history):
+            if msg.get("role") == "user":
+                prev_words = re.sub(r"[^a-z0-9\s]", " ", msg.get("content", "").lower()).split()
+                if any(w in ELIGIBILITY_TRIGGER_WORDS for w in prev_words):
+                    result["inherited_eligibility"] = True
+                    if "ug" in prev_words or "undergraduate" in prev_words:
+                        result["inherited_program_level"] = "UG"
+                    result["resolution_note"] = (
+                        "The student is asking a follow-up eligibility question for another category."
+                    )
+                    break
+
+    return result
+
+
+def analyze_question_intent(message_text, follow_up=None):
     """
     Extract structured intent attributes (programme level, community, admission type,
-    and topic flags) from the student's question.
+    and topic flags) from the student's question and resolved follow-up context.
     """
+    follow_up = follow_up or {}
     user_question = (message_text or "").lower()
     normalized_question = (
         user_question
@@ -294,10 +468,15 @@ def analyze_question_intent(message_text):
         program_level = "PG"
     elif "phd" in question_words or "doctoral" in question_words or "ph d" in normalized_question:
         program_level = "Ph.D."
+    elif follow_up.get("inherited_program_level"):
+        program_level = follow_up["inherited_program_level"]
 
     # Course / Eligibility / Fee / FAQ flags
     is_course_question = any(word in question_words for word in COURSE_TRIGGER_WORDS)
-    is_eligibility_question = any(word in question_words for word in ELIGIBILITY_TRIGGER_WORDS)
+    is_eligibility_question = (
+        any(word in question_words for word in ELIGIBILITY_TRIGGER_WORDS)
+        or bool(follow_up.get("inherited_eligibility"))
+    )
     is_explicit_faq_request = any(word in question_words for word in ("faq", "faqs"))
 
     is_fee_question = any(
@@ -357,6 +536,9 @@ def analyze_question_intent(message_text):
         "has_faq_topic_intent": has_faq_topic_intent,
         "course_search_terms": list(dict.fromkeys(course_search_terms)),
         "question_words": question_words,
+        "resolved_course": follow_up.get("resolved_course"),
+        "resolution_note": follow_up.get("resolution_note"),
+        "inherited_faq_query": follow_up.get("inherited_faq_query"),
     }
 
 
@@ -392,6 +574,7 @@ def _retrieve_courses(intent, limit=20):
     Retrieve relevant Course records using safe parameterized SQLAlchemy queries.
     Avoids returning all courses for fee/FAQ queries or specific-course queries.
     """
+    resolved_course = intent.get("resolved_course")
     program_level = intent["program_level"]
     course_terms = intent["course_search_terms"]
     is_course_question = intent["is_course_question"]
@@ -401,7 +584,11 @@ def _retrieve_courses(intent, limit=20):
     # Fee and FAQ-topic questions must prioritize FAQ retrieval over course listings,
     # even when the user mentions "B.Tech" or "courses" (e.g. "fee structure for B.Tech courses").
     if is_fee_question or (has_faq_topic_intent and not is_course_question):
-        return []
+        return [resolved_course] if (resolved_course and is_fee_question) else []
+
+    # If a follow-up resolved to a specific course from prior turns, return only that course
+    if resolved_course is not None:
+        return [resolved_course]
 
     base_query = Course.query
     if program_level:
@@ -596,17 +783,26 @@ def _extract_urls(text):
     return urls
 
 
-def retrieve_admission_context(message_text):
+def retrieve_admission_context(message_text, history=None):
     """
     Retrieve relevant Course, Eligibility, and FAQ records plus official source URLs
-    from PostgreSQL for the given student question.
+    from PostgreSQL for the given student question and optional conversation history.
     """
-    intent = analyze_question_intent(message_text)
-
     try:
+        follow_up = resolve_follow_up_context(message_text, history or [])
+        intent = analyze_question_intent(message_text, follow_up=follow_up)
+
         course_rows = _retrieve_courses(intent)
         elig_rows = _retrieve_eligibility(intent)
-        faq_rows = retrieve_ranked_faqs(message_text, limit=3)
+        if (
+            intent.get("resolved_course") is not None
+            and not intent["has_faq_topic_intent"]
+            and not intent["is_eligibility_question"]
+        ):
+            faq_rows = []
+        else:
+            faq_query_text = intent.get("inherited_faq_query") or message_text
+            faq_rows = retrieve_ranked_faqs(faq_query_text, limit=3)
     except SQLAlchemyError:
         return {
             "courses": [],
@@ -615,7 +811,21 @@ def retrieve_admission_context(message_text):
             "source_urls": [],
             "has_results": False,
             "db_error": True,
-            "intent": intent,
+            "intent": {
+                "program_level": None,
+                "community": None,
+                "admission_type": None,
+                "is_course_question": False,
+                "is_eligibility_question": False,
+                "is_explicit_faq_request": False,
+                "is_fee_question": False,
+                "has_faq_topic_intent": False,
+                "course_search_terms": [],
+                "question_words": [],
+                "resolved_course": None,
+                "resolution_note": None,
+                "inherited_faq_query": None,
+            },
         }
 
     courses = [

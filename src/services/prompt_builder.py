@@ -26,20 +26,33 @@ def build_system_instruction():
     )
 
 
-def build_grounded_prompt(user_question, retrieval_context):
+def build_grounded_prompt(user_question, retrieval_context, conversation_history=None):
     """
-    Format the user's question, retrieved PostgreSQL records, and official source URLs
-    into a grounded prompt for Gemini.
+    Format the user's question, recent conversation history, retrieved PostgreSQL
+    records, and official source URLs into a grounded prompt for Gemini.
     """
     courses = retrieval_context.get("courses") or []
     eligibility = retrieval_context.get("eligibility") or []
     faqs = retrieval_context.get("faqs") or []
     source_urls = retrieval_context.get("source_urls") or []
+    intent = retrieval_context.get("intent") or {}
+    resolution_note = intent.get("resolution_note")
 
     sections = [
         f"Student Question:\n{(user_question or '').strip()}",
-        "\nRetrieved Database Context:",
     ]
+
+    if conversation_history:
+        history_lines = ["\n[Recent Conversation History]"]
+        for msg in conversation_history:
+            speaker = "Student" if msg.get("role") == "user" else "Assistant"
+            history_lines.append(f"{speaker}: {(msg.get('content') or '').strip()}")
+        sections.append("\n".join(history_lines))
+
+    if resolution_note:
+        sections.append(f"\n[Resolved Follow-up Reference]\n{resolution_note}")
+
+    sections.append("\nRetrieved Database Context:")
 
     if courses:
         course_lines = ["\n[Courses]"]

@@ -14,6 +14,7 @@ from flask import (
     session,
     url_for,
 )
+from flask_migrate import Migrate
 from dotenv import load_dotenv
 
 from auth import (
@@ -26,6 +27,7 @@ from auth import (
 )
 from db import Course, Eligibility, FAQ, db
 from api.index import api
+from services.conversation_service import get_or_create_chat_session_token
 
 # Load environment variables from .env (and optional .env.local without altering files)
 base_dir = os.path.dirname(os.path.abspath(__file__))
@@ -34,6 +36,8 @@ env_local_path = os.path.join(base_dir, ".env.local")
 load_dotenv(dotenv_path=env_path)
 if os.path.exists(env_local_path):
     load_dotenv(dotenv_path=env_local_path, override=True)
+
+migrate = Migrate()
 
 
 def _is_safe_redirect_url(target):
@@ -76,11 +80,13 @@ def create_app():
     app.config["SQLALCHEMY_DATABASE_URI"] = os.getenv("DATABASE_URL")
     app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
 
-    # Initialize database and blueprints
+    # Initialize database, migrations, and blueprints
     db.init_app(app)
+    migrate.init_app(app, db, directory=os.path.join(os.path.dirname(base_dir), "migrations"))
     app.register_blueprint(api)
-    with app.app_context():
-        db.create_all()
+    if os.getenv("AUTO_CREATE_TABLES", "true").lower() == "true":
+        with app.app_context():
+            db.create_all()
 
     @app.context_processor
     def inject_security_helpers():
@@ -95,6 +101,8 @@ def create_app():
 
     @app.route("/")
     def home():
+        get_or_create_chat_session_token()
+        get_csrf_token()
         return render_template("index.html")
 
     @app.route("/health")

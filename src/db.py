@@ -1,4 +1,5 @@
 
+from datetime import datetime, timezone
 from flask_sqlalchemy import SQLAlchemy
 
 # Initialize SQLAlchemy
@@ -63,5 +64,72 @@ class FAQ(db.Model):
 
     # Optional category (e.g., Admissions, Fees, Hostel, Transport, Placements)
     category = db.Column(db.String(100))
+
+
+# Conversation session model
+class Conversation(db.Model):
+    __tablename__ = "conversations"
+
+    # Unique ID for each conversation
+    conversation_id = db.Column(db.Integer, primary_key=True)
+
+    # SHA-256 hash of the unpredictable browser session identifier
+    session_token_hash = db.Column(db.String(64), nullable=False, index=True)
+
+    # Whether this conversation is the active thread for the session
+    is_active = db.Column(db.Boolean, nullable=False, default=True)
+
+    # Timestamps
+    created_at = db.Column(
+        db.DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+    )
+    updated_at = db.Column(
+        db.DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+    )
+
+    # Ordered messages belonging to this conversation
+    messages = db.relationship(
+        "ChatMessage",
+        back_populates="conversation",
+        order_by="ChatMessage.message_id.asc()",
+        cascade="all, delete-orphan",
+    )
+
+
+# Individual chat turn message model
+class ChatMessage(db.Model):
+    __tablename__ = "chat_messages"
+
+    # Unique ID for each stored message
+    message_id = db.Column(db.Integer, primary_key=True)
+
+    # Parent conversation foreign key
+    conversation_id = db.Column(
+        db.Integer,
+        db.ForeignKey("conversations.conversation_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+
+    # Sender role: 'user' or 'assistant'
+    role = db.Column(db.String(20), nullable=False)
+
+    # Message text (never store secrets or credentials)
+    content = db.Column(db.Text, nullable=False)
+
+    # Creation timestamp
+    created_at = db.Column(
+        db.DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+    )
+
+    # Parent conversation relationship
+    conversation = db.relationship("Conversation", back_populates="messages")
 
 
