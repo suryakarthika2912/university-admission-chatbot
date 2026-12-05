@@ -1,9 +1,12 @@
 
+import logging
+import re
 from flask import Blueprint, jsonify, request
 from sqlalchemy import func
 from sqlalchemy.exc import SQLAlchemyError
 from auth import admin_api_required, csrf_protected, get_csrf_token
 from db import db, Course, Eligibility, FAQ
+from rate_limiter import rate_limit
 from services.conversation_service import (
     MAX_CONTEXT_MESSAGES,
     get_active_conversation,
@@ -18,6 +21,9 @@ from services.retrieval_service import (
     is_greeting,
     retrieve_admission_context,
 )
+
+logger = logging.getLogger(__name__)
+MAX_CHAT_MESSAGE_LENGTH = 1000
 
 # Create API blueprint
 api = Blueprint("api", __name__, url_prefix="/api")
@@ -181,7 +187,8 @@ def get_admin_stats():
             "eligibility": Eligibility.query.count(),
             "faqs": FAQ.query.count(),
         }), 200
-    except SQLAlchemyError:
+    except SQLAlchemyError as exc:
+        logger.error("Failed to retrieve admin stats: %s", type(exc).__name__)
         return jsonify({
             "error": "Database error occurred while retrieving dashboard statistics."
         }), 500
@@ -191,16 +198,22 @@ def get_admin_stats():
 # GET API: Retrieve all courses
 # ---------------------------------
 @api.route("/courses", methods=["GET"])
+@rate_limit("public_read", "PUBLIC_READ_RATE_LIMIT_PER_MINUTE", 60)
 def get_courses():
+    try:
+        # Fetch all courses from PostgreSQL
+        courses = Course.query.order_by(Course.course_id.asc()).all()
 
-    # Fetch all courses from PostgreSQL
-    courses = Course.query.order_by(Course.course_id.asc()).all()
+        # Convert database records into dictionaries
+        course_list = [_serialize_course(course) for course in courses]
 
-    # Convert database records into dictionaries
-    course_list = [_serialize_course(course) for course in courses]
-
-    # Return course details as JSON
-    return jsonify(course_list)
+        # Return course details as JSON
+        return jsonify(course_list), 200
+    except SQLAlchemyError as exc:
+        logger.error("Failed to retrieve courses: %s", type(exc).__name__)
+        return jsonify({
+            "error": "Database error occurred while retrieving courses."
+        }), 500
 
 
 # ---------------------------------
@@ -281,16 +294,22 @@ def delete_course(course_id):
 # GET API: Retrieve eligibility details
 # ---------------------------------
 @api.route("/eligibility", methods=["GET"])
+@rate_limit("public_read", "PUBLIC_READ_RATE_LIMIT_PER_MINUTE", 60)
 def get_eligibility():
+    try:
+        # Fetch all eligibility records from PostgreSQL
+        eligibility_records = Eligibility.query.order_by(Eligibility.eligibility_id.asc()).all()
 
-    # Fetch all eligibility records from PostgreSQL
-    eligibility_records = Eligibility.query.order_by(Eligibility.eligibility_id.asc()).all()
+        # Convert database records into dictionaries
+        eligibility_list = [_serialize_eligibility(record) for record in eligibility_records]
 
-    # Convert database records into dictionaries
-    eligibility_list = [_serialize_eligibility(record) for record in eligibility_records]
-
-    # Return eligibility details as JSON
-    return jsonify(eligibility_list)
+        # Return eligibility details as JSON
+        return jsonify(eligibility_list), 200
+    except SQLAlchemyError as exc:
+        logger.error("Failed to retrieve eligibility records: %s", type(exc).__name__)
+        return jsonify({
+            "error": "Database error occurred while retrieving eligibility records."
+        }), 500
 
 
 # ---------------------------------
@@ -372,9 +391,14 @@ def delete_eligibility(eligibility_id):
 # GET API: Retrieve all FAQ records (with optional category filter)
 # ---------------------------------
 @api.route("/faqs", methods=["GET"])
+@rate_limit("public_read", "PUBLIC_READ_RATE_LIMIT_PER_MINUTE", 60)
 def get_faqs():
     try:
         category = (request.args.get("category") or "").strip()
+        if len(category) > 100:
+            return jsonify({
+                "error": "'category' filter must not exceed 100 characters."
+            }), 400
 
         # Fetch FAQ records from PostgreSQL, optionally filtered by category
         query = FAQ.query
@@ -386,7 +410,8 @@ def get_faqs():
 
         return jsonify(faq_list), 200
 
-    except SQLAlchemyError:
+    except SQLAlchemyError as exc:
+        logger.error("Failed to retrieve FAQs: %s", type(exc).__name__)
         return jsonify({
             "error": "Database error occurred while retrieving FAQs."
         }), 500
@@ -589,6 +614,7 @@ def _build_deterministic_fallback(retrieval_context):
 # GET API: Retrieve current session's active chat history
 # ---------------------------------
 @api.route("/chat/history", methods=["GET"])
+@rate_limit("public_read", "PUBLIC_READ_RATE_LIMIT_PER_MINUTE", 60)
 def chat_history():
     messages, db_err = get_conversation_history_for_client()
     if db_err:
@@ -606,6 +632,7 @@ def chat_history():
 # POST API: Reset active conversation for current session
 # ---------------------------------
 @api.route("/chat/reset", methods=["POST"])
+@rate_limit("chat_reset", "RESET_RATE_LIMIT_PER_MINUTE", 15)
 @csrf_protected
 def reset_chat():
     new_conv, db_err = reset_active_conversation()
@@ -624,26 +651,42 @@ def reset_chat():
 # POST API: Receive chatbot messages
 # ---------------------------------
 @api.route("/chat", methods=["POST"])
+@rate_limit("chat", "CHAT_RATE_LIMIT_PER_MINUTE", 20)
 def chat():
 
-    # Get JSON data sent by the frontend
-    data = request.get_json(silent=True) or {}
+    # Validate JSON payload shape
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({
+            "error": "Invalid JSON request body."
+        }), 400
 
-    # Extract the user's question
+    # Extract and sanitize the user's question
     raw_message = data.get("message", "")
-    message = raw_message.strip() if isinstance(raw_message, str) else ""
+    if not isinstance(raw_message, str):
+        return jsonify({
+            "error": "'message' must be a string."
+        }), 400
 
-    # Check whether the user entered a question
+    message = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", raw_message).strip()
+
+    # Check whether the user entered a question and enforce length limit
     if not message:
         return jsonify({
             "error": "Please enter a question."
+        }), 400
+
+    if len(message) > MAX_CHAT_MESSAGE_LENGTH:
+        return jsonify({
+            "error": f"Question is too long. Please keep it within {MAX_CHAT_MESSAGE_LENGTH} characters."
         }), 400
 
     # Ensure active session-isolated conversation and fetch bounded recent history
     try:
         conversation = get_active_conversation(create=True)
         recent_history = get_recent_messages(conversation, limit=MAX_CONTEXT_MESSAGES)
-    except SQLAlchemyError:
+    except SQLAlchemyError as exc:
+        logger.error("Conversation load error in /api/chat: %s", type(exc).__name__)
         return jsonify({
             "error": "Unable to access conversation history right now due to a database error."
         }), 500

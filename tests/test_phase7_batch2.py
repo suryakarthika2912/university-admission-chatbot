@@ -20,6 +20,7 @@ os.environ["DATABASE_URL"] = "sqlite:///:memory:"
 
 from app import create_app  # noqa: E402
 from db import Course, Eligibility, FAQ, db  # noqa: E402
+from rate_limiter import rate_limiter  # noqa: E402
 from services import gemini_service  # noqa: E402
 from services.prompt_builder import build_grounded_prompt, build_system_instruction  # noqa: E402
 from services.retrieval_service import retrieve_admission_context  # noqa: E402
@@ -30,6 +31,7 @@ class Phase7Batch2TestCase(unittest.TestCase):
         os.environ["DATABASE_URL"] = "sqlite:///:memory:"
         os.environ.pop("GEMINI_API_KEY", None)
         os.environ.pop("GEMINI_MODEL", None)
+        rate_limiter.reset()
         gemini_service.reset_gemini_client()
 
         self.app = create_app()
@@ -433,7 +435,9 @@ console.log(JSON.stringify({ rendered: flatten(root), count: root.children.lengt
     # ------------------------------------------------------------------
     def test_public_apis_and_admin_protection_intact(self):
         self.assertEqual(self.client.get("/").status_code, 200)
-        self.assertEqual(self.client.get("/health").get_json(), {"status": "healthy"})
+        health_json = self.client.get("/health").get_json()
+        self.assertEqual(health_json["status"], "healthy")
+        self.assertEqual(health_json["database"], "connected")
         self.assertEqual(len(self.client.get("/api/courses").get_json()), 6)
         self.assertEqual(len(self.client.get("/api/eligibility").get_json()), 2)
         self.assertEqual(len(self.client.get("/api/faqs").get_json()), 2)

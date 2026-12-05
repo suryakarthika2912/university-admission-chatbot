@@ -1,4 +1,5 @@
 import hashlib
+import logging
 import secrets
 from datetime import datetime, timezone
 
@@ -7,6 +8,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from db import ChatMessage, Conversation, db
 
+logger = logging.getLogger(__name__)
 MAX_CONTEXT_MESSAGES = 8
 
 
@@ -109,7 +111,8 @@ def get_conversation_history_for_client(limit=50):
             return [], False
         messages = get_recent_messages(conv, limit=limit)
         return messages, False
-    except SQLAlchemyError:
+    except SQLAlchemyError as exc:
+        logger.error("Failed to retrieve conversation history: %s", type(exc).__name__)
         return [], True
 
 
@@ -138,8 +141,9 @@ def save_chat_turn(conversation, user_message, bot_response):
         db.session.add_all([user_msg, assistant_msg])
         db.session.commit()
         return True
-    except SQLAlchemyError:
+    except SQLAlchemyError as exc:
         db.session.rollback()
+        logger.error("Failed to save chat turn: %s", type(exc).__name__)
         return False
 
 
@@ -167,6 +171,7 @@ def reset_active_conversation():
         db.session.commit()
         session["active_conversation_id"] = new_conv.conversation_id
         return new_conv, False
-    except SQLAlchemyError:
+    except SQLAlchemyError as exc:
         db.session.rollback()
+        logger.error("Failed to reset active conversation: %s", type(exc).__name__)
         return None, True

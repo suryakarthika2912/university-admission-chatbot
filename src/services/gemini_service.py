@@ -1,8 +1,13 @@
+import logging
 import os
 import threading
 
 from google import genai
 from google.genai import errors as genai_errors
+from google.genai import types
+
+logger = logging.getLogger(__name__)
+DEFAULT_GEMINI_TIMEOUT_SECONDS = 15
 
 _network_error_types = [ConnectionError, TimeoutError, OSError]
 try:
@@ -47,6 +52,21 @@ def get_gemini_model():
     Read GEMINI_MODEL from environment variables, defaulting to gemini-3.8-flash.
     """
     return (os.getenv("GEMINI_MODEL") or "").strip() or DEFAULT_GEMINI_MODEL
+
+
+def get_gemini_timeout_ms():
+    """
+    Read GEMINI_TIMEOUT_SECONDS from environment variables and convert to milliseconds.
+    """
+    raw = (os.getenv("GEMINI_TIMEOUT_SECONDS") or "").strip()
+    if raw:
+        try:
+            parsed = int(raw)
+            if parsed > 0:
+                return parsed * 1000
+        except ValueError:
+            logger.warning("Invalid GEMINI_TIMEOUT_SECONDS value; using default timeout.")
+    return DEFAULT_GEMINI_TIMEOUT_SECONDS * 1000
 
 
 def get_gemini_client():
@@ -122,17 +142,23 @@ def generate_response(prompt, model=None, system_instruction=None):
 
     try:
         client = get_gemini_client()
+        config_kwargs = {
+            "http_options": types.HttpOptions(timeout=get_gemini_timeout_ms()),
+        }
+        if isinstance(system_instruction, str) and system_instruction.strip():
+            config_kwargs["system_instruction"] = system_instruction.strip()
+
         kwargs = {
             "model": selected_model,
             "contents": prompt.strip(),
+            "config": types.GenerateContentConfig(**config_kwargs),
         }
-        if isinstance(system_instruction, str) and system_instruction.strip():
-            kwargs["config"] = {"system_instruction": system_instruction.strip()}
 
         response = client.models.generate_content(**kwargs)
         text = getattr(response, "text", None)
 
         if not isinstance(text, str) or not text.strip():
+            logger.warning("Gemini returned an empty text response (model=%s).", selected_model)
             return {
                 "success": False,
                 "text": None,
@@ -148,6 +174,7 @@ def generate_response(prompt, model=None, system_instruction=None):
         }
 
     except GeminiConfigError as exc:
+        logger.warning("Gemini configuration check failed: %s", exc)
         return {
             "success": False,
             "text": None,
@@ -155,20 +182,35 @@ def generate_response(prompt, model=None, system_instruction=None):
             "error": str(exc),
         }
     except genai_errors.APIError as exc:
+        logger.warning(
+            "Gemini API error (model=%s, status=%s).",
+            selected_model,
+            getattr(exc, "code", "unknown"),
+        )
         return {
             "success": False,
             "text": None,
             "model": selected_model,
             "error": _classify_api_error(exc),
         }
-    except _NETWORK_ERRORS:
+    except _NETWORK_ERRORS as exc:
+        logger.warning(
+            "Gemini network/timeout error (model=%s, type=%s).",
+            selected_model,
+            type(exc).__name__,
+        )
         return {
             "success": False,
             "text": None,
             "model": selected_model,
             "error": "Network error while contacting Gemini API. Please check connectivity.",
         }
-    except Exception:
+    except Exception as exc:
+        logger.error(
+            "Unexpected Gemini communication error (model=%s, type=%s).",
+            selected_model,
+            type(exc).__name__,
+        )
         return {
             "success": False,
             "text": None,
