@@ -383,6 +383,7 @@ function makeNode(tag, text) {
 
 const fakeDoc = {
     getElementById() { return { addEventListener() {}, value: '' }; },
+    querySelector() { return { getAttribute() { return 'test-csrf'; } }; },
     createTextNode(t) { return makeNode('#text', t); },
     createElement(tag) { return makeNode(tag.toUpperCase(), ''); },
 };

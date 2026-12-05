@@ -2,8 +2,16 @@
 from flask import Blueprint, jsonify, request
 from sqlalchemy import func
 from sqlalchemy.exc import SQLAlchemyError
-from auth import admin_api_required, csrf_protected
+from auth import admin_api_required, csrf_protected, get_csrf_token
 from db import db, Course, Eligibility, FAQ
+from services.conversation_service import (
+    MAX_CONTEXT_MESSAGES,
+    get_active_conversation,
+    get_conversation_history_for_client,
+    get_recent_messages,
+    reset_active_conversation,
+    save_chat_turn,
+)
 from services.gemini_service import generate_response
 from services.prompt_builder import build_grounded_prompt, build_system_instruction
 from services.retrieval_service import (
@@ -506,17 +514,28 @@ def _build_deterministic_fallback(retrieval_context):
             "(https://www.kgkite.ac.in/admission/) for confirmed academic-year fee information."
         )
 
-    # 3. Handle course and programme questions
+    # 3. Handle course and programme questions (including resolved follow-ups)
+    resolved_course = intent.get("resolved_course")
+    if resolved_course is not None and courses:
+        course = courses[0]
+        desc = course.get("description") or "No additional description is currently available in our database."
+        return (
+            f"{course['course_name']}\n"
+            f"Level: {course['program_level'] or 'Not specified'}\n"
+            f"Duration: {course['duration']}\n"
+            f"Details: {desc}"
+        )
+
     if (
         intent["is_course_question"]
         or (program_level and not intent["has_faq_topic_intent"])
     ) and not intent["is_explicit_faq_request"]:
         if courses:
             course_details = [
-                f"{course['course_name']} - "
+                f"{idx}. {course['course_name']} - "
                 f"Duration: {course['duration']} - "
                 f"Level: {course['program_level'] or 'Not specified'}"
-                for course in courses
+                for idx, course in enumerate(courses, start=1)
             ]
             if program_level:
                 return (
@@ -567,6 +586,41 @@ def _build_deterministic_fallback(retrieval_context):
 
 
 # ---------------------------------
+# GET API: Retrieve current session's active chat history
+# ---------------------------------
+@api.route("/chat/history", methods=["GET"])
+def chat_history():
+    messages, db_err = get_conversation_history_for_client()
+    if db_err:
+        return jsonify({
+            "error": "Unable to load conversation history right now."
+        }), 500
+
+    return jsonify({
+        "messages": messages,
+        "csrf_token": get_csrf_token(),
+    }), 200
+
+
+# ---------------------------------
+# POST API: Reset active conversation for current session
+# ---------------------------------
+@api.route("/chat/reset", methods=["POST"])
+@csrf_protected
+def reset_chat():
+    new_conv, db_err = reset_active_conversation()
+    if db_err or new_conv is None:
+        return jsonify({
+            "error": "Unable to clear the conversation right now due to a database error."
+        }), 500
+
+    return jsonify({
+        "message": "Started a new conversation.",
+        "csrf_token": get_csrf_token(),
+    }), 200
+
+
+# ---------------------------------
 # POST API: Receive chatbot messages
 # ---------------------------------
 @api.route("/chat", methods=["POST"])
@@ -585,6 +639,15 @@ def chat():
             "error": "Please enter a question."
         }), 400
 
+    # Ensure active session-isolated conversation and fetch bounded recent history
+    try:
+        conversation = get_active_conversation(create=True)
+        recent_history = get_recent_messages(conversation, limit=MAX_CONTEXT_MESSAGES)
+    except SQLAlchemyError:
+        return jsonify({
+            "error": "Unable to access conversation history right now due to a database error."
+        }), 500
+
     # Return welcome message directly for simple greetings
     if is_greeting(message):
         response = (
@@ -596,21 +659,26 @@ def chat():
             "4. Lateral-entry requirements\n"
             "5. General admission FAQs (fees, scholarships, hostel, contact, process)"
         )
+        save_chat_turn(conversation, message, response)
         return jsonify({
             "user_message": message,
             "bot_response": response
         }), 200
 
-    # 1. Retrieve relevant PostgreSQL records for grounding
-    retrieval_context = retrieve_admission_context(message)
+    # 1. Retrieve relevant PostgreSQL records using message + bounded conversation history
+    retrieval_context = retrieve_admission_context(message, history=recent_history)
     if retrieval_context["db_error"]:
         return jsonify({
             "error": "Unable to search admission records right now due to a database error."
         }), 500
 
-    # 2. Build grounded prompt and attempt Gemini generation
+    # 2. Build grounded prompt with conversation history and attempt Gemini generation
     system_instruction = build_system_instruction()
-    grounded_prompt = build_grounded_prompt(message, retrieval_context)
+    grounded_prompt = build_grounded_prompt(
+        message,
+        retrieval_context,
+        conversation_history=recent_history,
+    )
     gemini_result = generate_response(
         prompt=grounded_prompt,
         system_instruction=system_instruction,
@@ -621,6 +689,9 @@ def chat():
         response = gemini_result["text"]
     else:
         response = _build_deterministic_fallback(retrieval_context)
+
+    # 4. Persist turn to PostgreSQL for future follow-ups and page-refresh continuity
+    save_chat_turn(conversation, message, response)
 
     return jsonify({
         "user_message": message,

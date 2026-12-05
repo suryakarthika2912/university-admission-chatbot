@@ -3,7 +3,16 @@
 const chatBox = document.getElementById("chat-box");
 const userInput = document.getElementById("user-input");
 const sendBtn = document.getElementById("send-btn");
+const resetChatBtn = document.getElementById("reset-chat-btn");
+const csrfMeta = document.querySelector('meta[name="csrf-token"]');
+
+const INITIAL_GREETING =
+    "Hello! Welcome to KGiSL Institute of Technology.\n" +
+    "How can I help you with admissions, courses, eligibility, or FAQs today?";
+
+let csrfToken = csrfMeta ? csrfMeta.getAttribute("content") || "" : "";
 let isSending = false;
+let isResetting = false;
 
 
 function createSafeLink(url, label) {
@@ -105,7 +114,7 @@ function addMessage(message, className) {
 
 // Function to send a message to Flask
 async function sendMessage() {
-    if (isSending || sendBtn.disabled) {
+    if (isSending || isResetting || sendBtn.disabled) {
         return;
     }
 
@@ -127,12 +136,16 @@ async function sendMessage() {
 
     // Disable button while waiting for response
     sendBtn.disabled = true;
+    if (resetChatBtn) {
+        resetChatBtn.disabled = true;
+    }
 
     try {
 
         // Send the user's message to the Flask Chat API
         const response = await fetch("/api/chat", {
             method: "POST",
+            credentials: "same-origin",
 
             // Tell Flask that we are sending JSON
             headers: {
@@ -178,9 +191,94 @@ async function sendMessage() {
 
     } finally {
 
-        // Enable the Send button again and refocus input
+        // Enable the controls again and refocus input
         isSending = false;
         sendBtn.disabled = false;
+        if (resetChatBtn) {
+            resetChatBtn.disabled = false;
+        }
+        userInput.focus();
+    }
+}
+
+
+// Restore active session conversation after page refresh
+async function loadChatHistory() {
+    try {
+        const response = await fetch("/api/chat/history", {
+            method: "GET",
+            credentials: "same-origin"
+        });
+        if (!response.ok) {
+            return;
+        }
+        const data = await response.json();
+        if (data && typeof data.csrf_token === "string" && data.csrf_token) {
+            csrfToken = data.csrf_token;
+        }
+        if (data && Array.isArray(data.messages) && data.messages.length > 0) {
+            chatBox.textContent = "";
+            addMessage(INITIAL_GREETING, "bot-message");
+            data.messages.forEach((msg) => {
+                const cssClass = msg.role === "user" ? "user-message" : "bot-message";
+                addMessage(msg.content, cssClass);
+            });
+        }
+    } catch (error) {
+        console.error("Failed to load conversation history:", error);
+    }
+}
+
+
+// Reset active conversation and clear UI chat messages
+async function resetConversation() {
+    if (isSending || isResetting) {
+        return;
+    }
+
+    isResetting = true;
+    sendBtn.disabled = true;
+    if (resetChatBtn) {
+        resetChatBtn.disabled = true;
+    }
+
+    try {
+        const response = await fetch("/api/chat/reset", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: {
+                "Content-Type": "application/json",
+                "X-CSRF-Token": csrfToken
+            }
+        });
+        const data = await response.json().catch(() => ({}));
+
+        if (!response.ok) {
+            addMessage(
+                (data && data.error) || "Unable to start a new conversation right now. Please try again.",
+                "bot-message"
+            );
+            return;
+        }
+
+        if (data && typeof data.csrf_token === "string" && data.csrf_token) {
+            csrfToken = data.csrf_token;
+        }
+
+        chatBox.textContent = "";
+        addMessage(INITIAL_GREETING, "bot-message");
+    } catch (error) {
+        addMessage(
+            "Unable to start a new conversation right now. Please try again.",
+            "bot-message"
+        );
+        console.error("Reset conversation error:", error);
+    } finally {
+        isResetting = false;
+        sendBtn.disabled = false;
+        if (resetChatBtn) {
+            resetChatBtn.disabled = false;
+        }
         userInput.focus();
     }
 }
@@ -188,6 +286,10 @@ async function sendMessage() {
 
 // Send message when button is clicked
 sendBtn.addEventListener("click", sendMessage);
+
+if (resetChatBtn) {
+    resetChatBtn.addEventListener("click", resetConversation);
+}
 
 
 // Send message when Enter key is pressed
@@ -199,3 +301,7 @@ userInput.addEventListener("keydown", function(event) {
     }
 
 });
+
+if (typeof document.addEventListener === "function") {
+    document.addEventListener("DOMContentLoaded", loadChatHistory);
+}

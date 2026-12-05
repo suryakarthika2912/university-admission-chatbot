@@ -60,15 +60,44 @@ header p {
 .chat-header {
     background-color: #173b70;
     color: white;
-    padding: 18px 20px;
-    text-align: center;
+    padding: 16px 20px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
     flex-shrink: 0;
+}
+
+.chat-header-info {
+    text-align: left;
 }
 
 .chat-header p {
     margin-top: 6px;
     font-size: 14px;
     color: #e4edfa;
+}
+
+.reset-chat-btn {
+    flex-shrink: 0;
+    background-color: rgba(255, 255, 255, 0.14);
+    color: white;
+    border: 1px solid rgba(255, 255, 255, 0.45);
+    padding: 8px 14px;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.reset-chat-btn:hover:not(:disabled) {
+    background-color: rgba(255, 255, 255, 0.25);
+}
+
+.reset-chat-btn:disabled {
+    opacity: 0.65;
+    cursor: not-allowed;
 }
 
 /* Chat messages area */
@@ -254,10 +283,16 @@ footer {
 
     .chat-header {
         padding: 14px 16px;
+        flex-wrap: wrap;
     }
 
     .chat-header h2 {
         font-size: 18px;
+    }
+
+    .reset-chat-btn {
+        padding: 7px 11px;
+        font-size: 12px;
     }
 
     #chat-box,
