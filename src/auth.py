@@ -1,10 +1,13 @@
 import hmac
+import logging
 import os
 import secrets
 from functools import wraps
 
 from flask import jsonify, redirect, request, session, url_for
 from werkzeug.security import check_password_hash, generate_password_hash
+
+logger = logging.getLogger(__name__)
 
 
 def get_csrf_token():
@@ -46,6 +49,7 @@ def csrf_protected(view_func):
     @wraps(view_func)
     def wrapper(*args, **kwargs):
         if not is_valid_csrf_token():
+            logger.warning("CSRF validation failed on path=%s", request.path)
             if request.path.startswith("/api/"):
                 return jsonify({"error": "Invalid or missing CSRF token."}), 403
             return jsonify({"error": "Invalid or missing CSRF token."}), 403
@@ -100,6 +104,7 @@ def verify_admin_credentials(username, password):
     configured_plain = os.getenv("ADMIN_PASSWORD", "")
 
     if not configured_username or (not configured_hash and not configured_plain):
+        logger.error("Admin login attempted while admin credentials are not configured.")
         return (
             False,
             "Admin authentication is not configured. Set ADMIN_USERNAME and "
@@ -116,6 +121,7 @@ def verify_admin_credentials(username, password):
     password_matches = check_password_hash(effective_hash, password)
 
     if not (username_matches and password_matches):
+        logger.warning("Failed admin login attempt.")
         return False, "Invalid username or password."
 
     return True, None

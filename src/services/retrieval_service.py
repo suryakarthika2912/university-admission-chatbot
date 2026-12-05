@@ -1,8 +1,11 @@
+import logging
 import re
 from sqlalchemy import or_
 from sqlalchemy.exc import SQLAlchemyError
 
 from db import Course, Eligibility, FAQ
+
+logger = logging.getLogger(__name__)
 
 # Common stop words excluded when extracting search keywords
 SEARCH_STOP_WORDS = {
@@ -353,7 +356,6 @@ def resolve_follow_up_context(message_text, history):
         return result
 
     lowered = (message_text or "").lower()
-    all_courses = Course.query.order_by(Course.course_id.asc()).all()
 
     # 1. Check ordinal references (e.g., "tell me more about the second one")
     ordinal_match = re.search(
@@ -377,6 +379,15 @@ def resolve_follow_up_context(message_text, history):
         and "second year" not in lowered
     )
 
+    has_pronoun_followup = any(re.search(pat, lowered) for pat in PRONOUN_FOLLOWUP_PATTERNS)
+
+    # Fetch Course list only when an ordinal or pronoun follow-up actually needs reference resolution
+    all_courses = (
+        Course.query.order_by(Course.course_id.asc()).all()
+        if (has_ordinal_target or has_pronoun_followup)
+        else []
+    )
+
     if has_ordinal_target:
         idx = ORDINAL_MAP[ordinal_match.group(1)]
         for msg in reversed(history):
@@ -398,7 +409,6 @@ def resolve_follow_up_context(message_text, history):
                     return result
 
     # 2. Check demonstrative / pronoun follow-ups ("that course", "its eligibility", "tell me more")
-    has_pronoun_followup = any(re.search(pat, lowered) for pat in PRONOUN_FOLLOWUP_PATTERNS)
     if has_pronoun_followup:
         recent_course = _find_most_recent_single_course(history, all_courses)
         if recent_course is not None:
@@ -803,7 +813,8 @@ def retrieve_admission_context(message_text, history=None):
         else:
             faq_query_text = intent.get("inherited_faq_query") or message_text
             faq_rows = retrieve_ranked_faqs(faq_query_text, limit=3)
-    except SQLAlchemyError:
+    except SQLAlchemyError as exc:
+        logger.error("Database retrieval failed: %s", type(exc).__name__)
         return {
             "courses": [],
             "eligibility": [],

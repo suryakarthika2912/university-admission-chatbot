@@ -15,6 +15,7 @@ os.environ["DATABASE_URL"] = "sqlite:///:memory:"
 
 from app import create_app  # noqa: E402
 from db import ChatMessage, Conversation, Course, Eligibility, FAQ, db  # noqa: E402
+from rate_limiter import rate_limiter  # noqa: E402
 from services import gemini_service  # noqa: E402
 from services.conversation_service import MAX_CONTEXT_MESSAGES  # noqa: E402
 
@@ -24,6 +25,7 @@ class Phase8Batch1TestCase(unittest.TestCase):
         os.environ["DATABASE_URL"] = "sqlite:///:memory:"
         os.environ.pop("GEMINI_API_KEY", None)
         os.environ.pop("GEMINI_MODEL", None)
+        rate_limiter.reset()
         gemini_service.reset_gemini_client()
 
         self.app = create_app()
@@ -262,7 +264,9 @@ class Phase8Batch1TestCase(unittest.TestCase):
             self.assertEqual(len(history_lines), MAX_CONTEXT_MESSAGES)
 
     def test_public_endpoints_and_admin_auth_remain_functional(self):
-        self.assertEqual(self.client.get("/health").get_json(), {"status": "healthy"})
+        health_json = self.client.get("/health").get_json()
+        self.assertEqual(health_json["status"], "healthy")
+        self.assertEqual(health_json["database"], "connected")
         self.assertEqual(len(self.client.get("/api/courses").get_json()), 4)
         self.assertEqual(len(self.client.get("/api/eligibility").get_json()), 2)
         self.assertEqual(len(self.client.get("/api/faqs").get_json()), 1)
