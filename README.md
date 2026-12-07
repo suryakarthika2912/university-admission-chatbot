@@ -57,17 +57,31 @@ Local configuration files (`src/.env` and `src/.env.local`) are ignored by Git v
 
 ## Database Setup & Migrations (New Environment)
 
-1. Provision a PostgreSQL database and set `DATABASE_URL` in your environment.
+1. Provision a PostgreSQL database and set `DATABASE_URL` in your environment (`postgres://` and `postgresql://` URLs are automatically normalized to `postgresql+psycopg://`).
 2. Apply Alembic migrations (creates `courses`, `eligibility`, `faqs`, `conversations`, `chat_messages`, and `alembic_version`):
    ```powershell
    $env:PYTHONPATH="src"; $env:AUTO_CREATE_TABLES="false"
    .\.venv\Scripts\python.exe -m flask --app src.app:create_app db upgrade
    ```
    *(On Linux/macOS: `PYTHONPATH=src AUTO_CREATE_TABLES=false flask --app src.app:create_app db upgrade`)*
-3. Seed verified KGiSL FAQs idempotently:
+3. Seed verified KGiSL courses, eligibility records, and FAQs idempotently:
    ```powershell
-   .\.venv\Scripts\python.exe src\seed_faqs.py
+   .\.venv\Scripts\python.exe src\seed_data.py
    ```
+
+---
+
+## Render Deployment Guide
+
+- **Build Command:**
+  ```bash
+  pip install -r requirements.txt
+  ```
+- **Start Command:**
+  ```bash
+  gunicorn --chdir src wsgi:app --bind 0.0.0.0:$PORT --workers 2 --threads 4 --timeout 60
+  ```
+  Do **not** pass `--preload`; each Gunicorn worker imports `wsgi:app` after forking (so database connections are never created in the master process), acquires a PostgreSQL advisory lock, runs explicit `flask_migrate.upgrade()` migrations (failing startup if migrations fail), and seeds initial KGiSL records only after migrations succeed. Set `AUTO_CREATE_TABLES=false` in production.
 
 ---
 

@@ -3,7 +3,7 @@ import os
 import re
 import sys
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, PropertyMock, patch
 
 from sqlalchemy.exc import SQLAlchemyError
 from werkzeug.security import generate_password_hash
@@ -15,9 +15,10 @@ if SRC_DIR not in sys.path:
 
 os.environ["DATABASE_URL"] = "sqlite:///:memory:"
 
-from app import create_app  # noqa: E402
-from db import Course, Eligibility, FAQ, db  # noqa: E402
+from app import create_app, normalize_database_uri  # noqa: E402
+from db import ChatMessage, Conversation, Course, Eligibility, FAQ, db  # noqa: E402
 from rate_limiter import rate_limiter  # noqa: E402
+from seed_data import seed_database_if_empty  # noqa: E402
 from services import gemini_service  # noqa: E402
 
 
@@ -223,6 +224,129 @@ class Phase9Batch1TestCase(unittest.TestCase):
         joined_logs = "\n".join(cm.output)
         self.assertIn("status=503", joined_logs)
         self.assertNotIn("super-secret-gemini-key-xyz", joined_logs)
+
+    def test_database_uri_normalization_and_idempotent_seed(self):
+        self.assertEqual(
+            normalize_database_uri("postgres://user:pass@host:5432/db"),
+            "postgresql+psycopg://user:pass@host:5432/db",
+        )
+        self.assertEqual(
+            normalize_database_uri("postgresql://user:pass@host:5432/db"),
+            "postgresql+psycopg://user:pass@host:5432/db",
+        )
+        self.assertEqual(
+            normalize_database_uri("postgresql+psycopg://user:pass@host:5432/db"),
+            "postgresql+psycopg://user:pass@host:5432/db",
+        )
+
+        # Clear tables in isolated SQLite test DB and verify idempotent seeding
+        with self.app.app_context():
+            FAQ.query.delete()
+            Eligibility.query.delete()
+            Course.query.delete()
+            db.session.commit()
+
+            first_seed = seed_database_if_empty()
+            self.assertEqual(first_seed, {"courses": 16, "eligibility": 8, "faqs": 12})
+            self.assertEqual(Course.query.count(), 16)
+            self.assertEqual(Eligibility.query.count(), 8)
+            self.assertEqual(FAQ.query.count(), 12)
+
+            # Second run must not duplicate records
+            second_seed = seed_database_if_empty()
+            self.assertEqual(second_seed, {"courses": 0, "eligibility": 0, "faqs": 0})
+            self.assertEqual(Course.query.count(), 16)
+
+    def test_wsgi_bootstrap_initializes_fresh_database(self):
+        import tempfile
+        from sqlalchemy import text
+
+        os.environ["SKIP_DB_BOOTSTRAP"] = "1"
+        import wsgi
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_file = os.path.join(tmpdir, "fresh_test.db")
+            fresh_uri = f"sqlite:///{db_file}"
+            os.environ["DATABASE_URL"] = fresh_uri
+            os.environ["AUTO_CREATE_TABLES"] = "false"
+            os.environ["SKIP_DB_BOOTSTRAP"] = "0"
+
+            try:
+                fresh_app = create_app()
+                with patch.object(db, "create_all") as mock_create_all:
+                    wsgi.bootstrap_production_database(fresh_app)
+                mock_create_all.assert_not_called()
+
+                with fresh_app.app_context():
+                    version_row = db.session.execute(
+                        text("SELECT version_num FROM alembic_version")
+                    ).scalar_one()
+                    self.assertEqual(version_row, "2b4f8c9a1d02")
+                    self.assertEqual(Course.query.count(), 16)
+                    self.assertEqual(Eligibility.query.count(), 8)
+                    self.assertEqual(FAQ.query.count(), 12)
+                    self.assertEqual(Conversation.query.count(), 0)
+                    self.assertEqual(ChatMessage.query.count(), 0)
+                    db.session.remove()
+                    db.engine.dispose()
+            finally:
+                os.environ.pop("SKIP_DB_BOOTSTRAP", None)
+                os.environ["AUTO_CREATE_TABLES"] = "true"
+                os.environ["DATABASE_URL"] = "sqlite:///:memory:"
+
+    def test_wsgi_bootstrap_fails_startup_on_migration_error_and_unlocks_advisory_lock(self):
+        os.environ["SKIP_DB_BOOTSTRAP"] = "1"
+        import wsgi
+
+        os.environ["SKIP_DB_BOOTSTRAP"] = "0"
+        try:
+            # 1. Verify failure propagates cleanly, logs error, and skips create_all / seeding
+            with self.assertLogs("wsgi", level=logging.ERROR) as cm:
+                with (
+                    patch.object(wsgi, "alembic_upgrade", side_effect=SQLAlchemyError("migration-boom")),
+                    patch.object(db, "create_all") as mock_create_all,
+                    patch.object(wsgi, "seed_database_if_empty") as mock_seed,
+                ):
+                    with self.assertRaises(SQLAlchemyError):
+                        wsgi.bootstrap_production_database(self.app)
+                    mock_create_all.assert_not_called()
+                    mock_seed.assert_not_called()
+
+            self.assertIn("Failing startup", "\n".join(cm.output))
+
+            # 2. Verify PostgreSQL advisory lock & unlock both run even when migration raises
+            mock_lock_conn = MagicMock()
+            mock_engine = MagicMock()
+            mock_engine.dialect.name = "postgresql"
+            mock_engine.connect.return_value.execution_options.return_value.__enter__.return_value = (
+                mock_lock_conn
+            )
+
+            with self.app.app_context():
+                with self.assertLogs("wsgi", level=logging.ERROR):
+                    with (
+                        patch.object(
+                            type(wsgi.db),
+                            "engine",
+                            new_callable=PropertyMock,
+                            return_value=mock_engine,
+                        ),
+                        patch.object(wsgi, "alembic_upgrade", side_effect=RuntimeError("pg-migrate-fail")),
+                        patch.object(wsgi, "seed_database_if_empty") as mock_seed,
+                    ):
+                        with self.assertRaises(RuntimeError):
+                            wsgi.bootstrap_production_database(self.app)
+                        mock_seed.assert_not_called()
+
+            executed_sql = [str(call.args[0]) for call in mock_lock_conn.execute.call_args_list]
+            self.assertTrue(any("pg_advisory_lock" in sql for sql in executed_sql))
+            self.assertTrue(any("pg_advisory_unlock" in sql for sql in executed_sql))
+
+            # 3. Verify Procfile does not enable --preload
+            with open(os.path.join(PROJECT_ROOT, "Procfile"), encoding="utf-8") as procfile:
+                self.assertNotIn("--preload", procfile.read())
+        finally:
+            os.environ.pop("SKIP_DB_BOOTSTRAP", None)
 
 
 if __name__ == "__main__":

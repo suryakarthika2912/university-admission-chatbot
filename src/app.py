@@ -85,6 +85,19 @@ def _is_production_env():
     return env == "production"
 
 
+def normalize_database_uri(db_uri):
+    """
+    Normalize PostgreSQL connection strings so SQLAlchemy 2.x uses the installed
+    psycopg (Psycopg 3) driver even when platforms supply postgres:// or postgresql://.
+    """
+    uri = (db_uri or "").strip()
+    if uri.startswith("postgres://"):
+        return "postgresql+psycopg://" + uri[len("postgres://"):]
+    if uri.startswith("postgresql://"):
+        return "postgresql+psycopg://" + uri[len("postgresql://"):]
+    return uri
+
+
 def create_app():
     """
     Create and configure the Flask application.
@@ -141,10 +154,11 @@ def create_app():
         )
 
     # PostgreSQL configuration & connection pool resilience
-    db_uri = (os.getenv("DATABASE_URL") or "").strip()
-    if is_production and not db_uri:
+    raw_db_uri = (os.getenv("DATABASE_URL") or "").strip()
+    if is_production and not raw_db_uri:
         raise RuntimeError("DATABASE_URL must be configured in production.")
 
+    db_uri = normalize_database_uri(raw_db_uri)
     app.config["SQLALCHEMY_DATABASE_URI"] = db_uri
     app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
     if db_uri and not db_uri.startswith("sqlite"):
